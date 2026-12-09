@@ -167,7 +167,7 @@ class OnnxBackend:
     format = "onnx"
     label = "ONNX Runtime, CPU"
 
-    def __init__(self, model_dir: Path):
+    def __init__(self, model_dir: Path, *, intra_op_threads: int | None = None):
         import onnxruntime as ort
 
         path = Path(model_dir) / "onnx" / "model.onnx"
@@ -175,11 +175,17 @@ class OnnxBackend:
             raise DetectorError(f"{path} is missing")
         options = ort.SessionOptions()
         options.log_severity_level = 3
+        if intra_op_threads is not None and intra_op_threads > 0:
+            options.intra_op_num_threads = int(intra_op_threads)
+            options.inter_op_num_threads = 1
         self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
         self.input_name = self.session.get_inputs()[0].name
 
     def run(self, x: np.ndarray) -> np.ndarray:
         return np.asarray(self.session.run(None, {self.input_name: x})[0], np.float32)[0]
+
+    def close(self) -> None:
+        self.session = None
 
 
 class CudaWorkerBackend:
@@ -282,14 +288,36 @@ class CudaWorkerBackend:
         proc = getattr(self, "proc", None)
         if proc is None:
             return
-        try:
-            proc.stdin.close()            # the worker exits when its stdin closes
-        except Exception:  # noqa: BLE001
-            pass
+        self.proc = None
+        for stream_name in ("stdin", "stdout", "stderr"):
+            stream = getattr(proc, stream_name, None)
+            if stream is not None and stream_name == "stdin":
+                try:
+                    stream.close()            # the worker exits when its stdin closes
+                except Exception:  # noqa: BLE001
+                    pass
         try:
             proc.wait(timeout=5)
         except Exception:  # noqa: BLE001
-            proc.kill()
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+        for stream_name in ("stdout", "stderr"):
+            stream = getattr(proc, stream_name, None)
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    @property
+    def pid(self) -> int | None:
+        proc = getattr(self, "proc", None)
+        if proc is not None and proc.poll() is None:
+            return proc.pid
+        return None
 
     def __del__(self):
         self.close()
@@ -359,13 +387,30 @@ class CoremlBackend:
         return end2end_tail(boxes, scores, self.max_det)[0]
 
 
+    def close(self) -> None:
+        self.model = None
+
+
 # ------------------------------------------------------------------- detector --
+
+def _default_cpu_workers() -> int:
+    """Multiple CPU ONNX sessions scale much better than one session across all cores."""
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cores = os.cpu_count() or 1
+    if cores >= 8:
+        return min(4, cores // 4)
+    if cores >= 4:
+        return 2
+    return 1
+
 
 class ArchivalDetector:
     """Image in, labels, barcodes, rulers (and the other archival classes) out."""
 
     def __init__(self, model_dir, fmt: str, *, classes, imgsz: int = 1280, conf: float = 0.25,
-                 max_det: int = 100, cache_dir=None, gpu: dict | None = None):
+                 max_det: int = 100, cache_dir=None, gpu: dict | None = None, workers: int | None = None):
         if fmt not in FORMATS:
             raise DetectorError(f"unknown detector format {fmt!r}")
         self.classes = list(classes)
@@ -373,32 +418,89 @@ class ArchivalDetector:
         self.conf = float(conf)
         self.max_det = int(max_det)
         self.model_dir = Path(model_dir)
+        self._gpu_cfg = dict(gpu) if isinstance(gpu, dict) else None
+        self._gpu_retried = False
         self.gpu_error: str | None = None      # why the GPU is not used, when it was meant to be
+        self._lock = threading.Lock()
+        self._backends: list = []
+        self._pool: queue.Queue = queue.Queue()
         if fmt == "coreml_fp32":
-            self.backend = CoremlBackend(self.model_dir, Path(cache_dir or self.model_dir / "compiled"))
+            self._backends = [CoremlBackend(self.model_dir, Path(cache_dir or self.model_dir / "compiled"))]
         elif gpu:
             try:
-                self.backend = CudaWorkerBackend(self.model_dir, gpu)
+                self._backends = [CudaWorkerBackend(self.model_dir, gpu)]
             except GpuWorkerError as exc:
                 self._gpu_failed(exc)
-                self.backend = OnnxBackend(self.model_dir)
+                self._backends = self._make_cpu_backends(workers)
         else:
-            self.backend = OnnxBackend(self.model_dir)
-        self._lock = threading.Lock()
+            self._backends = self._make_cpu_backends(workers)
+        for b in self._backends:
+            self._pool.put(b)
+        self.backend = self._backends[0]
+
+    def _make_cpu_backends(self, workers: int | None = None) -> list[OnnxBackend]:
+        n = max(1, int(workers)) if workers is not None else _default_cpu_workers()
+        try:
+            cores = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            cores = os.cpu_count() or 1
+        threads = max(1, cores // n) if n > 1 else None
+        return [OnnxBackend(self.model_dir, intra_op_threads=threads) for _ in range(n)]
 
     def _gpu_failed(self, exc: Exception) -> None:
         self.gpu_error = str(exc)
         logger.warning("The label detector uses the CPU: the GPU failed (%s).", exc)
 
-    def _run(self, x: np.ndarray) -> np.ndarray:
+    def _run_on(self, backend, x: np.ndarray) -> tuple[object, np.ndarray]:
         try:
-            return self.backend.run(x)
+            return backend, backend.run(x)
         except GpuWorkerError as exc:
-            # The GPU stopped working mid-run: go on with this and every later image on the CPU.
+            backend.close()
+            # Allow one clean GPU worker restart on a transient failure before falling back to CPU.
+            if self._gpu_cfg and not self._gpu_retried:
+                self._gpu_retried = True
+                logger.warning("GPU label detector error (%s); restarting worker once.", exc)
+                try:
+                    restarted = CudaWorkerBackend(self.model_dir, self._gpu_cfg)
+                    with self._lock:
+                        self.backend = restarted
+                        self._backends = [restarted if b is backend else b for b in self._backends]
+                    return restarted, restarted.run(x)
+                except GpuWorkerError as exc2:
+                    exc = exc2
             self._gpu_failed(exc)
-            self.backend.close()
-            self.backend = OnnxBackend(self.model_dir)
-            return self.backend.run(x)
+            cpu = OnnxBackend(self.model_dir)
+            with self._lock:
+                self.backend = cpu
+                self._backends = [cpu if b is backend else b for b in self._backends]
+            return cpu, cpu.run(x)
+
+    def close(self) -> None:
+        with self._lock:
+            backends = list(self._backends)
+            self._backends = []
+        while True:
+            try:
+                self._pool.get_nowait()
+            except queue.Empty:
+                break
+        for b in backends:
+            close_fn = getattr(b, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def worker_pids(self) -> list[int]:
+        with self._lock:
+            backends = list(self._backends)
+        return [pid for b in backends if (pid := getattr(b, "pid", None)) is not None]
+
+    @property
+    def worker_count(self) -> int:
+        with self._lock:
+            return len(self._backends)
 
     @property
     def format(self) -> str:
@@ -408,18 +510,26 @@ class ArchivalDetector:
     def label(self) -> str:
         return self.backend.label
 
-    def raw(self, img_bgr: np.ndarray) -> np.ndarray:
+    def raw(self, img_bgr: np.ndarray, *, timing: dict | None = None) -> np.ndarray:
         """(n, 6) rows in original-image pixels: x1, y1, x2, y2, score, class index."""
         x = preprocess(img_bgr, self.imgsz)
-        with self._lock:
-            pred = self._run(x)
+        asked = time.perf_counter()
+        backend = self._pool.get()
+        try:
+            started = time.perf_counter()
+            backend, pred = self._run_on(backend, x)
+            if timing is not None:
+                timing["waited"] = started - asked
+                timing["detector"] = time.perf_counter() - started
+        finally:
+            self._pool.put(backend)
         pred = end2end_filter(pred, self.conf, self.max_det).copy()
         scale_boxes(x.shape[2:], pred[:, :4], img_bgr.shape)
         return pred
 
-    def detect(self, img_bgr: np.ndarray) -> list[Detection]:
+    def detect(self, img_bgr: np.ndarray, *, timing: dict | None = None) -> list[Detection]:
         out = []
-        for x1, y1, x2, y2, score, cls in self.raw(img_bgr):
+        for x1, y1, x2, y2, score, cls in self.raw(img_bgr, timing=timing):
             index = int(cls)
             name = self.classes[index] if 0 <= index < len(self.classes) else f"class_{index}"
             out.append(Detection(name, float(score), (float(x1), float(y1), float(x2), float(y2))))

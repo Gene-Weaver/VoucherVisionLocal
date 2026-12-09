@@ -80,3 +80,25 @@ def finish_batch(batch_id):
     except outputs.OutputError as exc:
         raise _api_error(exc) from None
     return jsonify(batch.finish())
+
+
+@bp.get("/v1/output/batches/<batch_id>/item/<stem>")
+def get_batch_item(batch_id, stem):
+    """Read one saved full JSON record from this run's folder (for on-demand batch View)."""
+    import json
+
+    try:
+        batch = _store().get(batch_id)
+    except outputs.OutputError as exc:
+        raise _api_error(exc) from None
+    safe = outputs.safe_stem(stem)
+    if safe != stem:
+        raise ApiError("INVALID_INPUT", "Invalid item name.", status=400)
+    target = (batch.path / "json" / f"{safe}.json").resolve()
+    json_root = (batch.path / "json").resolve()
+    if json_root not in target.parents or not target.is_file():
+        raise ApiError("NOT_FOUND", "Result file not found.", status=404)
+    try:
+        return jsonify(json.loads(target.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        raise ApiError("INTERNAL_ERROR", "Could not read result file.", status=500) from None

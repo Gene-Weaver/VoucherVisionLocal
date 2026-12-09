@@ -3,10 +3,13 @@ from __future__ import annotations
 import io
 import os
 import tempfile
+import threading
 import time
 import random
 import urllib.parse
 from typing import Iterable, Optional, Tuple, Callable
+
+MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 
 import httpx
 from PIL import Image
@@ -61,18 +64,21 @@ def _resize_to_max_pixels(img: Image.Image, max_pixels: int) -> Image.Image:
 
 # --------------- Core fetch ---------------
 class HostPacer:
-    """Simple in-proc per-host pacer to avoid hammering portals."""
+    """Thread-safe in-proc per-host pacer to avoid hammering portals."""
     def __init__(self, min_interval_s: float = 0.75):
         self.min_interval_s = min_interval_s
-        self._last = {}
+        self._lock = threading.Lock()
+        self._next_allowed: dict[str, float] = {}
 
     def sleep_if_needed(self, host: str):
-        now = time.time()
-        last = self._last.get(host, 0.0)
-        delta = now - last
-        if delta < self.min_interval_s:
-            time.sleep(self.min_interval_s - delta + random.uniform(0.05, 0.25))
-        self._last[host] = time.time()
+        jitter = random.uniform(0.05, 0.25)
+        with self._lock:
+            now = time.monotonic()
+            scheduled = max(now, self._next_allowed.get(host, 0.0))
+            self._next_allowed[host] = scheduled + self.min_interval_s + jitter
+            wait = scheduled - now
+        if wait > 0:
+            time.sleep(wait)
 
 _pacer = HostPacer()
 
@@ -276,7 +282,11 @@ def smart_fetch_image_as_filestorage(
                     max_size=SPOOL_MAX_IN_MEMORY_BYTES, mode="w+b")
                 try:
                     try:
+                        total_bytes = 0
                         for chunk in resp.iter_bytes():
+                            total_bytes += len(chunk)
+                            if total_bytes > MAX_DOWNLOAD_BYTES:
+                                raise RuntimeError(f"Image exceeds the {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB download limit.")
                             spool.write(chunk)
                         spool.seek(0)
                     finally:

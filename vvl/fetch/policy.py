@@ -165,8 +165,17 @@ def process_url_image_with_resize(image_url, max_pixels=DEFAULT_MAX_PIXELS):
         spool = tempfile.SpooledTemporaryFile(max_size=SPOOL_MAX_IN_MEMORY_BYTES, mode="w+b")
         try:
             try:
+                total_bytes = 0
+                max_bytes = 50 * 1024 * 1024
                 for chunk in response.iter_content(chunk_size=64 * 1024):
                     if chunk:
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            raise TerminalFetchError(
+                                "PAYLOAD_TOO_LARGE",
+                                "The remote image is larger than the 50 MB limit.",
+                                status=413,
+                            )
                         spool.write(chunk)
                 spool.seek(0)
                 content_type = response.headers.get("Content-Type", "image/jpeg")
@@ -189,8 +198,8 @@ def process_url_image_with_resize(image_url, max_pixels=DEFAULT_MAX_PIXELS):
         raise
 
     width, height = image.size
-    is_heic = bool(filename) and filename.lower().endswith((".heic", ".heif"))
-    if width * height <= max_pixels and not is_heic:
+    reencode_ext = bool(filename) and filename.lower().endswith((".heic", ".heif", ".webp", ".bmp"))
+    if width * height <= max_pixels and not reencode_ext:
         spool.seek(0)
         return FileStorage(stream=spool, filename=filename, content_type=content_type), filename
 

@@ -37,6 +37,18 @@ def _encode(image, output_path):
 
 def whole_image(image_path, output_path=None):
     """The result shape of CollageEngine.run, for the whole image (no detector needed)."""
+    if output_path is None:
+        try:
+            with open(image_path, "rb") as handle:
+                raw = handle.read()
+            if raw[:3] == b"\xff\xd8\xff":
+                return {
+                    "position_original": {},
+                    "position_collage": {},
+                    "base64image_text_collage": base64.b64encode(raw).decode("utf-8"),
+                }
+        except OSError:
+            pass
     original_image = imread(image_path)
     if original_image is None: raise ValueError(f"Image not found at {image_path}")
     return _encode(original_image, output_path)
@@ -68,14 +80,18 @@ class CollageEngine:
     def get_bounding_boxes(self, image_path, timing=None):
         original_image = imread(image_path)
         if original_image is None: raise ValueError(f"Image not found at {image_path}")
-        # One image at a time in the detector; everything else in run() may overlap.
-        asked = time.perf_counter()
-        with self.inference_lock:
-            started = time.perf_counter()
-            detections = self.detector.detect(original_image)
-            if timing is not None:
-                timing["waited"] = started - asked                      # for the detector to be free
-                timing["detector"] = time.perf_counter() - started      # inside the detector
+        # ArchivalDetector serializes only the GPU/ONNX runtime call under its own `_lock`,
+        # letting CPU letterboxing and postprocessing run in parallel across CollageGate workers.
+        if hasattr(self.detector, "_lock"):
+            detections = self.detector.detect(original_image, timing=timing)
+        else:
+            asked = time.perf_counter()
+            with self.inference_lock:
+                started = time.perf_counter()
+                detections = self.detector.detect(original_image)
+                if timing is not None:
+                    timing["waited"] = started - asked                      # for the detector to be free
+                    timing["detector"] = time.perf_counter() - started      # inside the detector
         final_boxes = {name: [] for name in self.all_possible_classes}
         for det in detections:
             key = _class_key(det.cls)
@@ -216,6 +232,11 @@ class CollageEngine:
 
         return final_output
     
+    def close(self):
+        close_fn = getattr(self.detector, "close", None)
+        if callable(close_fn):
+            close_fn()
+
     def run_fake(self, image_path): # Produce the same output without making the collage
         return whole_image(image_path, self.output_path)
 

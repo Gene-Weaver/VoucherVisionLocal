@@ -42,7 +42,7 @@ def plan_summary(rt) -> dict:
     wants_staged = bool(rt.engine_settings().get("staged_batches"))
     return {
         "mode": mode,
-        "staged": mode == "exclusive" or (wants_staged and mode != "none"),
+        "staged": mode == "exclusive" or (wants_staged and mode == "shared"),
         "summary": describe_layout(layout, labels),
         "concurrency": max(slots.values()) if slots else None,
         "fits": bool(layout.fits) if layout is not None else True,

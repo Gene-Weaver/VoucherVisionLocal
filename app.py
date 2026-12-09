@@ -119,7 +119,7 @@ def _settings_file():
     return Path(override) if override else paths.settings_path()
 
 
-def resolve_models(engine_options, llm_model_name, *, ocr_only=False, notebook_mode=False):
+def resolve_models(engine_options, llm_model_name, *, ocr_only=False, notebook_mode=False, skip_ocr=False):
     """Apply the saved selection as defaults and resolve engines at the request edge.
 
     Raises ModelIdError (400) or ModelNotAvailable (409) before any work is done.
@@ -127,7 +127,7 @@ def resolve_models(engine_options, llm_model_name, *, ocr_only=False, notebook_m
     """
     current = settings.load(_settings_file())
     ocr_ids = engine_options or list(current["selection"]["ocr"])
-    if len(ocr_ids) > MAX_OCR_ENGINES:
+    if not skip_ocr and len(ocr_ids) > MAX_OCR_ENGINES:
         raise ApiError("INVALID_INPUT", f"At most {MAX_OCR_ENGINES} OCR models per request.", status=400)
     parse_id = (llm_model_name or "").strip() or current["selection"]["parse"]
     context = ResolveContext(
@@ -137,7 +137,7 @@ def resolve_models(engine_options, llm_model_name, *, ocr_only=False, notebook_m
         settings=current,
         runtime=current_app.extensions["vvl"]["runtime"],
     )
-    ocr_engines = [resolve_engine(model_id, context) for model_id in ocr_ids]
+    ocr_engines = [] if skip_ocr else [resolve_engine(model_id, context) for model_id in ocr_ids]
     parse_engine = None
     if not (ocr_only or notebook_mode):
         parse_engine = resolve_engine(parse_id, context)
@@ -148,7 +148,7 @@ def _processor() -> VoucherVisionProcessor:
     return current_app.extensions["vvl"]["processor"]
 
 
-def _prepare(params):
+def _prepare(params, *, skip_ocr=False, skip_parse=False):
     """Shared /process and /process-url preflight: validate, resolve models and the
     prompt. Returns the keyword arguments for the processor (url_source empty)."""
     try:
@@ -163,14 +163,20 @@ def _prepare(params):
     if params["llm_thinking_level"] in (None, ""):
         llm_thinking_level = ""
 
+    stage = _stage(params.get("stage"))
     ocr_only, notebook_mode = params["ocr_only"], params["notebook_mode"]
-    ocr_engines, parse_engine, current = resolve_models(
-        params["engines"], params["llm_model"], ocr_only=ocr_only, notebook_mode=notebook_mode)
-
-    prompt_name, prompt_path = params["prompt"], None
-    if prompt_name or not (ocr_only or notebook_mode):
-        prompt_path, _source = prompts.resolve(prompt_name)
-        prompt_name = prompt_path.name
+    if stage == "collage":
+        current = settings.load(_settings_file())
+        ocr_engines, parse_engine = [], None
+        prompt_name, prompt_path = params["prompt"], None
+    else:
+        ocr_engines, parse_engine, current = resolve_models(
+            params["engines"], params["llm_model"],
+            ocr_only=ocr_only or skip_parse, notebook_mode=notebook_mode, skip_ocr=skip_ocr)
+        prompt_name, prompt_path = params["prompt"], None
+        if not skip_parse and (prompt_name or not (ocr_only or notebook_mode)):
+            prompt_path, _source = prompts.resolve(prompt_name)
+            prompt_name = prompt_path.name
 
     return dict(
         ocr_engines=ocr_engines,
@@ -186,9 +192,10 @@ def _prepare(params):
         ocr_thinking_level=ocr_thinking_level,
         llm_thinking_level=llm_thinking_level,
         elevation_enabled=bool(current["enrichment"]["elevation"]),
-        stage=_stage(params.get("stage")),
+        stage=stage,
         model_parallel=_parallel(params.get("parallel")),
         output=_output_batch(params.get("output_batch")),
+        compact=bool(params.get("compact")),
     )
 
 
@@ -217,12 +224,12 @@ def _parallel(value):
 
 
 def _stage(value):
-    """`stage` of a two-pass batch request: None (one pass) or "ocr" (first pass)."""
+    """`stage` of a staged batch request: None (one pass), "collage", or "ocr"."""
     if value in (None, ""):
         return None
-    if value == "ocr":
-        return "ocr"
-    raise ApiError("INVALID_INPUT", "stage must be \"ocr\" or left out.", status=400)
+    if value in ("collage", "ocr"):
+        return value
+    raise ApiError("INVALID_INPUT", "stage must be \"collage\", \"ocr\", or left out.", status=400)
 
 
 def _params_from_form(form):
@@ -240,6 +247,7 @@ def _params_from_form(form):
         "ocr_thinking_level": form.get("ocr_thinking_level"),
         "llm_thinking_level": form.get("llm_thinking_level"),
         "parallel": form.get("parallel"),
+        "compact": _as_bool(form.get("compact"), False),
     }
 
 
@@ -258,6 +266,7 @@ def _params_from_json(data):
         "ocr_thinking_level": data.get("ocr_thinking_level"),
         "llm_thinking_level": data.get("llm_thinking_level"),
         "parallel": data.get("parallel"),
+        "compact": _as_bool(data.get("compact"), False),
     }
 
 
@@ -290,9 +299,9 @@ def _wants_async(source) -> bool:
 
 
 def _answer(work, run_async):
-    """Run `work() -> (body, status)` now, or as a background job that answers 202 with its id."""
+    """Run `work(cancel_event) -> (body, status)` now, or as a background job that answers 202 with its id."""
     if not run_async:
-        body, status = work()
+        body, status = work(None)
         return _json_response(body, status)
 
     flask_app = current_app._get_current_object()
@@ -310,7 +319,7 @@ def _answer(work, run_async):
 
     try:
         job_id = current_app.extensions["vvl"]["process_jobs"].submit(
-            lambda: in_app(work), lambda exc: in_app(failed, exc))
+            lambda cancel_event: in_app(work, cancel_event), lambda exc: in_app(failed, exc), pass_cancel=True)
     except JobsFull as exc:
         return _error_response("SERVER_BUSY", str(exc), status=429)
     return _json_response({"job": job_id, "state": "queued"}, 202)
@@ -336,12 +345,16 @@ def process_image():
     # The upload's stream closes with the request: keep the bytes for the work below.
     filename, content_type, data = file.filename, file.content_type, file.read()
 
-    def work():
+    def work(cancel_event):
+        from vvl.process_jobs import JobCancelled
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise JobCancelled()
         upload = FileStorage(stream=io.BytesIO(data), filename=filename, content_type=content_type)
         if filename.lower().endswith(".pdf"):
             logger.info("PDF upload detected: %s", filename)
             process_kwargs["stage"] = None      # PDFs are always processed in one pass
-            return processor.process_pdf_request(file=upload, **process_kwargs)
+            return processor.process_pdf_request(file=upload, cancel_event=cancel_event, **process_kwargs)
         try:
             upload = process_uploaded_file_with_resize(upload)
         except Exception:
@@ -349,17 +362,18 @@ def process_image():
             return _error_payload(
                 "INVALID_INPUT",
                 "The uploaded image could not be read. It may be corrupt or an unsupported format."), 400
-        return processor.process_image_request(file=upload, **process_kwargs)
+        return processor.process_image_request(file=upload, cancel_event=cancel_event, **process_kwargs)
 
     return _answer(work, _wants_async(request.form))
 
 
 @core.post("/v1/process/finish")
 def process_finish():
-    """Second pass of a two-pass batch: parse an image whose OCR result was saved
-    by a `stage=ocr` request. Body (JSON or form): `stage_token`, plus the usual
-    optional `llm_model`, `prompt`, `include_wfo`, `include_cop90`,
-    `llm_thinking_level`, `async`. Returns what a one-pass /process request returns."""
+    """Resume a staged image job by `stage_token`:
+      - stage="parse" (default): parse an OCR-staged token.
+      - stage="llm": run OCR (+ parse unless ocr_only/notebook_mode) on a collage-staged token.
+      - stage="ocr": run OCR only on a collage-staged token, returning an OCR stage token.
+    """
     if request.is_json:
         data = request.get_json(silent=True)
         data = data if isinstance(data, dict) else {}
@@ -369,15 +383,24 @@ def process_finish():
         params = _params_from_form(request.form)
     token = data.get("stage_token")
     if not isinstance(token, str) or not token.strip():
-        return _error_response("INVALID_INPUT", "Send the stage_token returned by the OCR pass.", status=400)
+        return _error_response("INVALID_INPUT", "Send the stage_token returned by the previous pass.", status=400)
+    target_stage = str(data.get("stage") or "parse").strip().lower()
+    if target_stage not in ("parse", "llm", "ocr"):
+        return _error_response("INVALID_INPUT", "stage must be \"parse\", \"llm\", or \"ocr\".", status=400)
     params["stage"] = None
-    params["ocr_only"] = params["notebook_mode"] = False
-    process_kwargs = _prepare(params)
-    process_kwargs["stage"] = "parse"
+    if target_stage == "parse":
+        params["ocr_only"] = params["notebook_mode"] = False
+        process_kwargs = _prepare(params, skip_ocr=True)
+    elif target_stage == "ocr":
+        process_kwargs = _prepare(params, skip_parse=True)
+    else:
+        process_kwargs = _prepare(params)
+    process_kwargs["stage"] = target_stage
     processor = _processor()
 
-    def work():
-        return processor.process_image_request(file=None, stage_token=token.strip(), **process_kwargs)
+    def work(cancel_event):
+        return processor.process_image_request(
+            file=None, stage_token=token.strip(), cancel_event=cancel_event, **process_kwargs)
 
     return _answer(work, _wants_async(data))
 
@@ -409,7 +432,11 @@ def process_image_by_url():
                                details={"url_source": image_url})
     processor = _processor()
 
-    def work():
+    def work(cancel_event):
+        from vvl.process_jobs import JobCancelled
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise JobCancelled()
         file_obj = None
         try:
             try:
@@ -425,7 +452,7 @@ def process_image_by_url():
                              current_request_id(), code, status, type(e).__name__)
                 return _error_payload(code, message, details={"url_source": image_url}), status
 
-            return processor.process_image_request(file=file_obj, **process_kwargs)
+            return processor.process_image_request(file=file_obj, cancel_event=cancel_event, **process_kwargs)
         finally:
             # The downloader may hand back a FileStorage wrapping a spooled temp file.
             try:
@@ -458,9 +485,17 @@ def process_results():
 
 @core.post("/v1/process/cancel")
 def process_cancel():
-    """Drop these jobs (a stopped batch). Jobs that have not started never run."""
-    ids, _data = _job_ids()
-    return jsonify({"cancelled": current_app.extensions["vvl"]["process_jobs"].cancel(ids)})
+    """Cancel these jobs (a stopped batch) and discard any abandoned two-pass stage tokens."""
+    from vvl import stages
+
+    ids, data = _job_ids()
+    cancelled = current_app.extensions["vvl"]["process_jobs"].cancel(ids)
+    tokens = data.get("stage_tokens") if isinstance(data, dict) else None
+    if isinstance(tokens, list):
+        for tok in tokens[:2000]:
+            if isinstance(tok, str) and tok:
+                stages.discard(tok)
+    return jsonify({"cancelled": cancelled})
 
 
 @core.get("/v1/process/capacity")

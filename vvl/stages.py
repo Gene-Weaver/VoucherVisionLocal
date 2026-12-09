@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 MAX_AGE_SECONDS = 3 * 24 * 3600
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_prune_lock = threading.Lock()
 _last_prune = 0.0
 
 
@@ -71,9 +73,10 @@ def prune(max_age_seconds: float = MAX_AGE_SECONDS, *, force: bool = False) -> i
     """Remove saved results older than `max_age_seconds`. Runs at most once a minute."""
     global _last_prune
     now = time.time()
-    if not force and now - _last_prune < 60:
-        return 0
-    _last_prune = now
+    with _prune_lock:
+        if not force and now - _last_prune < 60:
+            return 0
+        _last_prune = now
     removed = 0
     try:
         for path in _dir().glob("*.json"):

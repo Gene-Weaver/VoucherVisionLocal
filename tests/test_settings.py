@@ -18,8 +18,8 @@ def test_defaults_without_file(client, auth, vvl_env):
     assert body["output_types"] == {"xlsx": True, "label_collage": True, "input_image": True, "ocr_txt": True}
     assert body["setup"] == {"usage": None}
     assert body["generation"] == {
-        "ocr": {"reasoning": "off", "strength": "high", "output_length": "standard", "image_detail": "standard"},
-        "parse": {"reasoning": "off", "strength": "high", "output_length": "standard"}, "context": {}}
+        "ocr": {"reasoning": "on", "strength": "low", "output_length": "standard", "image_detail": "standard"},
+        "parse": {"reasoning": "on", "strength": "low", "output_length": "standard"}, "context": {}}
     assert body["engine"] == {"variant": "auto", "context_size": "auto", "parallel": "auto", "gpu_devices": "auto",
                               "idle_stop_minutes": 15, "staged_batches": False}
     assert body["selection"] == {"ocr": ["demo:mock"], "parse": "demo:mock"}

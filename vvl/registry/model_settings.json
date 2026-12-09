@@ -54,14 +54,14 @@
  },
  "defaults": {
   "ocr": {
-   "reasoning": "off",
-   "strength": "high",
+   "reasoning": "on",
+   "strength": "low",
    "output_length": "standard",
    "image_detail": "standard"
   },
   "parse": {
-   "reasoning": "off",
-   "strength": "high",
+   "reasoning": "on",
+   "strength": "low",
    "output_length": "standard"
   }
  },

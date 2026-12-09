@@ -362,13 +362,19 @@ class RequestLimiter:
         self._waiting = 0
 
     @contextlib.contextmanager
-    def slot(self, limit: int):
+    def slot(self, limit: int, cancel=None):
+        from vvl.process_jobs import JobCancelled
+
         limit = max(CONCURRENCY_MIN, min(CONCURRENCY_MAX, int(limit or CONCURRENCY_DEFAULT)))
         with self._cond:
             self._waiting += 1
             try:
                 while self._active >= limit:
-                    self._cond.wait()
+                    if cancel is not None and cancel.is_set():
+                        raise JobCancelled()
+                    self._cond.wait(0.25 if cancel is not None else None)
+                if cancel is not None and cancel.is_set():
+                    raise JobCancelled()
             finally:
                 self._waiting -= 1
             self._active += 1

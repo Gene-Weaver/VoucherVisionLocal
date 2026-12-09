@@ -8,8 +8,7 @@ import {
 } from '../dom.js';
 import { on, emit, feature, featureNote, loadSettings, updateCachedSettings, gotoTab, plainReason } from '../state.js';
 import { tabStrip, modeToggle } from '../widgets.js';
-import { parseCsv, toCsv } from '../lib/csv.js';
-import { makeZip } from '../lib/zip.js';
+import { parseCsv } from '../lib/csv.js';
 import { createMap } from '../lib/leaflet-map.js';
 import { mountGenSettings } from './gen_settings.js';
 import {
@@ -25,7 +24,7 @@ const ENGINE_POLL_MS = 1000;
 const HISTORY_LIMIT = 50;
 const MAX_OCR_ENGINES = 4;
 const URL_NAMES_PER_REQUEST = 5000; // the most URLs POST /v1/url-names takes at once
-const IMAGE_NAME_RE = /\.(jpe?g|png|tiff?|webp|bmp|gif|heic|heif|jp2)$/i;
+const IMAGE_NAME_RE = /\.(jpe?g|png|tiff?|webp|bmp|gif|heic|heif)$/i;
 const BASE64_RE = /^[A-Za-z0-9+/=\s]+$/;
 const EXAMPLE_URLS = [
     ['Jouvea pilosa', 'https://quod.lib.umich.edu/cgi/i/image/api/image/herb00ic:1122841:MICH-V-1122841/full/res:0/0/native.jpg'],
@@ -73,18 +72,6 @@ async function namesForUrls(urls) {
     return names;
 }
 
-/** Entry names for a zip file: a name used twice gets _2, _3, ... so nothing is overwritten. */
-function uniqueNames(names) {
-    const seen = new Map();
-    return names.map((name) => {
-        const count = (seen.get(name.toLowerCase()) || 0) + 1;
-        seen.set(name.toLowerCase(), count);
-        if (count === 1) return name;
-        const dot = name.lastIndexOf('.');
-        return dot > 0 ? `${name.slice(0, dot)}_${count}${name.slice(dot)}` : `${name}_${count}`;
-    });
-}
-
 function hasRecord(data) {
     return Boolean(data && data.formatted_json && typeof data.formatted_json === 'object' && Object.keys(data.formatted_json).length);
 }
@@ -119,6 +106,12 @@ export async function mount(panel) {
     }
     // The desktop shell asks before restarting for an update while images are being processed.
     if (window.vvlUi) window.vvlUi.batchRunning = () => busy;
+    window.addEventListener('beforeunload', (ev) => {
+        if (busy) {
+            ev.preventDefault();
+            ev.returnValue = '';
+        }
+    });
 
     function runButton(label, handler) {
         const b = el('button', { type: 'button', class: 'button', onclick: handler }, label);
@@ -869,6 +862,7 @@ export async function mount(panel) {
         outputSaved.hidden = false;
         emit('output-changed');
         if (errors.length) toast('Some result files could not be saved.', 'error');
+        return summary;
     }
 
     // ------------------------------------------------------------ step 5: results
@@ -1136,11 +1130,16 @@ export async function mount(panel) {
             return;
         }
         fields.push(['output_batch', batch.id]);
+        const controller = new AbortController();
         const stage = el('div', { class: 'vv-loader-stage', role: 'status' });
         const clock = el('span', { class: 'vv-loader-time', 'aria-hidden': 'true' });
+        const stopBtn = el('button', {
+            type: 'button', class: 'button-secondary button-danger button-small',
+            onclick: () => controller.abort(),
+        }, 'Stop');
         replace(resultsArea, el('div', { class: 'vv-loader' }, el('span', { class: 'spinner', 'aria-hidden': 'true' }),
             el('div', { class: 'vv-loader-text' }, el('div', { class: 'vv-loader-title' }, `Processing ${label}`), stage),
-            clock));
+            clock, stopBtn));
         const stopWatching = watchRun({
             single: !/\.pdf$/i.test(label),
             onTick: (seconds) => {
@@ -1153,12 +1152,14 @@ export async function mount(panel) {
         mapSection.hidden = true;
         step5.node.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         try {
-            const data = await api.postForm(source.file ? '/process' : '/process-url', formFor(fields, source), { timeoutMs });
+            const data = await api.postForm(source.file ? '/process' : '/process-url', formFor(fields, source),
+                { timeoutMs, signal: controller.signal });
             if (!data || typeof data !== 'object') throw new Error('The server sent an empty response.');
             const fetchedName = source.url && typeof data.filename === 'string' && data.filename ? data.filename : null;
             addResult(fetchedName || label, data, source.url ? (source.fileName || 'image') : label);
         } catch (err) {
-            inlineError(resultsArea, err, { title: `Could not process ${label}` });
+            if (controller.signal.aborted) replace(resultsArea, stateBox('empty', 'Stopped'));
+            else inlineError(resultsArea, err, { title: `Could not process ${label}` });
         } finally {
             stopWatching();
             await finishOutput(batch);
@@ -1283,49 +1284,33 @@ export async function mount(panel) {
         };
     }
 
-    function batchRows(results) {
-        const fields = [];
-        for (const r of results) {
-            if (r.success && hasRecord(r.response)) {
-                for (const k of Object.keys(r.response.formatted_json)) if (!fields.includes(k)) fields.push(k);
-            }
+    /** Show quick links to the saved run folder and Viewer once a batch finishes. */
+    function batchFinishedLinks(ui, summary, batch) {
+        const path = (summary && summary.path) || (batch && batch.path);
+        const count = Number(summary && summary.saved && summary.saved.json) || 0;
+        if (!path || !count) {
+            clear(ui.downloads);
+            return;
         }
-        const summary = results.map((r) => ({
-            Source: r.source, Status: r.success ? 'Success' : 'Failed', Error: r.success ? '' : r.error,
-            'OCR Engine': r.success && r.response.ocr_info && typeof r.response.ocr_info === 'object' ? Object.keys(r.response.ocr_info).join('+') : '',
-            'Formatted JSON': r.success && hasRecord(r.response) ? r.response.formatted_json : '',
-        }));
-        const detailed = results.filter((r) => r.success && hasRecord(r.response)).map((r) => ({ Source: r.source, ...r.response.formatted_json }));
-        return { fields, summary, detailed };
-    }
-
-    /** A zip with one entry per result, named after each result's file name. */
-    function zipOf(list, extension, textOf) {
-        const names = uniqueNames(list.map((r) => `${stem(r.fileName)}.${extension}`));
-        return makeZip(list.map((r, i) => ({ name: names[i], text: textOf(r) })));
-    }
-
-    function batchDownloads(ui, results, tag) {
-        const { fields, summary, detailed } = batchRows(results);
-        const ok = results.filter((r) => r.success);
-        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-        const detailedCsv = () => downloadText(toCsv(['Source', ...fields], detailed), `vvl_${tag}_results_${stamp}.csv`, 'text/csv;charset=utf-8');
-        const button = (label, enabled, fn) => el('button', { type: 'button', class: 'button-secondary button-small', disabled: !enabled, onclick: fn }, icon('download', { size: 13 }), label);
-        const mds = ok.filter((r) => typeof r.response.formatted_md === 'string' && r.response.formatted_md.trim());
         replace(ui.downloads,
-            button('Summary CSV', results.length > 0, () => downloadText(toCsv(['Source', 'Status', 'Error', 'OCR Engine', 'Formatted JSON'], summary), `vvl_${tag}_summary_${stamp}.csv`, 'text/csv;charset=utf-8')),
-            button('Results CSV', detailed.length > 0, detailedCsv),
-            button('Results JSON', detailed.length > 0, () => downloadBlob(zipOf(ok.filter((r) => hasRecord(r.response)), 'json', (r) => JSON.stringify(r.response.formatted_json, null, 2)), `vvl_${tag}_json_${stamp}.zip`)),
-            button('Full JSON', ok.length > 0, () => downloadBlob(zipOf(ok, 'json', (r) => JSON.stringify(r.response, null, 2)), `vvl_${tag}_full_json_${stamp}.zip`)),
-            mds.length ? button('Markdown', true, () => downloadBlob(zipOf(mds, 'md', (r) => r.response.formatted_md), `vvl_${tag}_markdown_${stamp}.zip`)) : null);
+            el('button', {
+                type: 'button', class: 'button button-small',
+                onclick: () => gotoTab('viewer', path),
+            }, icon('eye', { size: 13 }), 'View results'),
+            openFolderButton(path));
     }
 
     /**
      * items: [{name, fileName, source, url? | file?}]. `name` is what the progress
-     * rows show; `fileName` names the downloads. For a URL both are replaced by
+     * rows show; `fileName` names the saved file. For a URL both are replaced by
      * the file name in the response once the image has been fetched.
+     *
+     * Local batches frontload the label detector across all images as fast as
+     * possible, then unload the detector so the local LLM can use all available
+     * GPU/unified/CPU memory. OpenRouter batches run collages and LLM calls
+     * simultaneously.
      */
-    async function runBatch(items, ui, tag) {
+    async function runBatch(items, ui) {
         if (busy) return;
         const fields = requestFields();
         if (!fields) return;
@@ -1339,14 +1324,19 @@ export async function mount(panel) {
         const concurrency = Number(ui.slider.value) || 1;
         // The server lets this many images be with the models at once; the rest wait with their collage built.
         fields.push(['parallel', String(concurrency)]);
-        // Two passes when the engine says so (models that cannot be loaded together,
-        // or the Engine setting), and only when there is a parsing step with a local model.
-        const plan = localModelsInUse().all.length && needsParse() ? await loadEngineInfo() : null;
+        const usesLocal = localModelsInUse().all.length > 0;
+        const needsCollage = !notebookMode.input.checked && !skipCollage.input.checked;
+        const frontload = usesLocal && needsCollage;
+        // Two LLM passes when the engine says so (models that cannot be loaded together,
+        // or the Engine setting with multiple local models), and only when parsing is active.
+        const plan = usesLocal && needsParse() ? await loadEngineInfo() : null;
         const staged = Boolean(plan && plan.staged);
         let phase = '';
+        let collaged = 0;
         let read = 0;
         const results = new Array(items.length);
         const controller = new AbortController();
+        const pendingStageTokens = new Set();
         let done = 0;
         let notice = null;
         clear(ui.results);
@@ -1355,13 +1345,18 @@ export async function mount(panel) {
         ui.stop.hidden = false;
         ui.stop.onclick = () => controller.abort();
         const update = () => {
-            const total = staged ? items.length * 2 : items.length;
-            const pct = total ? Math.round(((staged ? done * 2 + Math.max(0, read - done) : done) / total) * 100) : 100;
+            const stagesCount = (frontload ? 1 : 0) + (staged ? 2 : 1);
+            const total = items.length * stagesCount;
+            const stepsDone = (frontload ? collaged : 0) + (staged ? read : 0) + done;
+            const pct = total ? Math.min(100, Math.round((stepsDone / total) * 100)) : 100;
             ui.bar.style.width = `${pct}%`;
             ui.bar.parentElement.setAttribute('aria-valuenow', String(pct));
             ui.count.textContent = `${done}/${items.length}`;
-            const running = staged && phase === 'Reading labels' ? `Reading labels: ${read + done} of ${items.length}…`
-                : (staged && phase === 'Parsing' ? `Parsing: ${done} of ${items.length}…` : `Processing ${done} of ${items.length}…`);
+            let running = `Processing ${done} of ${items.length}…`;
+            if (phase === 'Preparing labels') running = `Preparing labels: ${collaged} of ${items.length}…`;
+            else if (phase === 'Unloading detector') running = 'Freeing detector memory for LLM…';
+            else if (staged && phase === 'Reading labels') running = `Reading labels: ${read + done} of ${items.length}…`;
+            else if (staged && phase === 'Parsing') running = `Parsing: ${done} of ${items.length}…`;
             ui.text.textContent = controller.signal.aborted ? 'Stopped' : (done === items.length ? 'Processing complete' : running);
         };
         update();
@@ -1382,17 +1377,37 @@ export async function mount(panel) {
             },
         });
 
+        const openBatchItem = async (result) => {
+            const stemName = result.response && result.response.output_stem;
+            if (stemName && batch && batch.id) {
+                try {
+                    const full = await api.get(`/v1/output/batches/${encodeURIComponent(batch.id)}/item/${encodeURIComponent(stemName)}`);
+                    if (full && typeof full === 'object') {
+                        addResult(result.name, full, result.fileName);
+                        step5.node.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        return;
+                    }
+                } catch (_) { /* fall back to the compact record */ }
+            }
+            addResult(result.name, result.response, result.fileName);
+            step5.node.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        };
+
         const record = (i, result) => {
             results[i] = result;
             done += 1;
             update();
-            const detail = result.success
-                ? ((hasRecord(result.response) && result.response.formatted_json.scientificName) || 'Done')
-                : result.error;
-            ui.results.appendChild(el('div', { class: ['result-item', result.success ? 'success' : 'error'] },
+            const parseFailed = result.success && needsParse() && result.response
+                && result.response.success && result.response.success.llm === 'False';
+            const detail = !result.success
+                ? result.error
+                : (parseFailed
+                    ? 'Parse failed (OCR saved)'
+                    : ((hasRecord(result.response) && result.response.formatted_json.scientificName) || 'Done'));
+            ui.results.appendChild(el('div', { class: ['result-item', !result.success ? 'error' : (parseFailed ? 'warning' : 'success')] },
                 el('span', { class: 'result-item-name' }, result.name),
                 el('span', { class: 'result-item-detail' }, String(detail)),
-                result.success ? el('button', { type: 'button', class: 'link-button', onclick: () => addResult(result.name, result.response, result.fileName) }, 'View') : null));
+                result.success ? el('button', { type: 'button', class: 'link-button', onclick: () => openBatchItem(result) }, 'View') : null));
         };
         const finished = (i, response) => {
             const item = items[i];
@@ -1416,13 +1431,8 @@ export async function mount(panel) {
         /**
          * Run every index in `todo` as a background job on the server. `send(i)` posts the
          * image with async=1 and resolves with {job}; `onDone(i, body)` gets its result.
-         *
-         * The window keeps only a few requests open at a time, so the images are not held
-         * as open requests: each is handed over, and the results are collected as they
-         * finish. `concurrency` model calls run at once; `lookahead` more images are kept
-         * going so their label collages are ready when a model call ends.
          */
-        async function pass(todo, send, onDone) {
+        async function pass(todo, send, onDone, { windowOverride = null } = {}) {
             let lookahead = 2;
             try {
                 const capacity = await api.get('/v1/process/capacity', { timeoutMs: 15000 });
@@ -1430,7 +1440,7 @@ export async function mount(panel) {
             } catch (_) {
                 // keep the default
             }
-            const windowSize = concurrency + lookahead;
+            const windowSize = windowOverride ? windowOverride(lookahead) : (concurrency + lookahead);
             const jobs = new Map();     // job id -> index in items
             let cursor = 0;
             let sending = 0;
@@ -1458,8 +1468,15 @@ export async function mount(panel) {
                     sending += 1;
                     send(i).then((response) => {
                         if (!response || typeof response !== 'object') throw new Error('The server sent an empty response.');
-                        if (typeof response.job === 'string') jobs.set(response.job, i);
-                        else onDone(i, response);
+                        if (typeof response.job === 'string') {
+                            if (controller.signal.aborted) {
+                                api.post('/v1/process/cancel', { ids: [response.job] }, { background: true }).catch(() => {});
+                            } else {
+                                jobs.set(response.job, i);
+                            }
+                        } else if (!controller.signal.aborted) {
+                            onDone(i, response);
+                        }
                     }).catch((err) => fail(i, err)).finally(() => {
                         sending -= 1;
                         sendMore();
@@ -1484,10 +1501,13 @@ export async function mount(panel) {
                     if (controller.signal.aborted) break;
                     misses += 1;
                     if (misses >= 5) {
-                        // The server stopped answering: give every image still out its error.
+                        // The server stopped answering: record errors for every remaining image.
                         for (const i of jobs.values()) fail(i, err);
                         jobs.clear();
-                        cursor = todo.length;
+                        while (cursor < todo.length) {
+                            fail(todo[cursor], err);
+                            cursor += 1;
+                        }
                         break;
                     }
                     await new Promise((resolve) => { setTimeout(resolve, 1000); });
@@ -1507,28 +1527,103 @@ export async function mount(panel) {
                 }
                 sendMore();
             }
-            if (controller.signal.aborted && jobs.size) {
-                // Stopped: images that have not started are dropped on the server too.
-                api.post('/v1/process/cancel', { ids: [...jobs.keys()] }, { background: true }).catch(() => {});
+            if (controller.signal.aborted && (jobs.size || pendingStageTokens.size)) {
+                api.post('/v1/process/cancel', {
+                    ids: [...jobs.keys()],
+                    stage_tokens: [...pendingStageTokens],
+                }, { background: true }).catch(() => {});
+                pendingStageTokens.clear();
             }
         }
 
-        // One job per image, start to finish.
+        // Build JSON payload for /v1/process/finish from the active request fields.
+        const finishPayload = (extra) => {
+            const out = { engines: [...selection.ocr], async: true, ...extra };
+            for (const [k, v] of fields) {
+                if (k !== 'engines') out[k] = v;
+            }
+            return out;
+        };
+
+        // OpenRouter (cloud-only): simultaneous collage building and LLM calls.
         const onePass = () => pass(items.map((_, i) => i),
-            (i) => api.postForm(items[i].file ? '/process' : '/process-url', formFor([...fields, ['async', '1']], items[i]), sendOptions),
+            (i) => api.postForm(items[i].file ? '/process' : '/process-url',
+                formFor([...fields, ['async', '1'], ['compact', '1']], items[i]), sendOptions),
             (i, response) => record(i, finished(i, response)));
 
-        // Two passes: OCR for every image, then parsing for every image, so the
-        // engine swaps models once per batch instead of twice per image.
-        async function twoPasses() {
+        // Local models with label collage: frontload the detector across all images as fast as
+        // possible, unload the detector to free memory, then run the LLM pass(es).
+        async function localFrontload() {
+            const collageTokens = new Map();
+            phase = 'Preparing labels';
+            update();
+            await pass(items.map((_, i) => i), (i) => api.postForm(items[i].file ? '/process' : '/process-url',
+                formFor([...fields, ['stage', 'collage'], ['async', '1']], items[i]), sendOptions), (i, response) => {
+                if (response.staged && response.stage_token) {
+                    collageTokens.set(i, { token: response.stage_token, filename: response.filename });
+                    pendingStageTokens.add(response.stage_token);
+                    collaged += 1;
+                    update();
+                } else {
+                    record(i, finished(i, response));
+                }
+            }, { windowOverride: (lookahead) => Math.max(4, lookahead * 2) });
+            if (controller.signal.aborted || !collageTokens.size) return;
+
+            // Unload the label detector before loading/running the local LLM.
+            phase = 'Unloading detector';
+            update();
+            await api.post('/v1/detector/unload', {}, { background: true, timeoutMs: 15000 }).catch(() => {});
+            if (controller.signal.aborted) return;
+
+            if (staged) {
+                const ocrTokens = new Map();
+                phase = 'Reading labels';
+                update();
+                await pass([...collageTokens.keys()], (i) => api.post('/v1/process/finish',
+                    finishPayload({ stage: 'ocr', stage_token: collageTokens.get(i).token }), sendOptions), (i, response) => {
+                    pendingStageTokens.delete(collageTokens.get(i).token);
+                    if (response.staged && response.stage_token) {
+                        ocrTokens.set(i, { token: response.stage_token, filename: response.filename });
+                        pendingStageTokens.add(response.stage_token);
+                        read += 1;
+                        update();
+                    } else {
+                        record(i, finished(i, response));
+                    }
+                });
+                if (controller.signal.aborted || !ocrTokens.size) return;
+                phase = 'Parsing';
+                update();
+                await pass([...ocrTokens.keys()], (i) => api.post('/v1/process/finish',
+                    finishPayload({ stage: 'parse', stage_token: ocrTokens.get(i).token, compact: true }), sendOptions),
+                    (i, response) => {
+                        pendingStageTokens.delete(ocrTokens.get(i).token);
+                        record(i, finished(i, response));
+                    });
+            } else {
+                phase = 'Processing';
+                update();
+                await pass([...collageTokens.keys()], (i) => api.post('/v1/process/finish',
+                    finishPayload({ stage: 'llm', stage_token: collageTokens.get(i).token, compact: true }), sendOptions),
+                    (i, response) => {
+                        pendingStageTokens.delete(collageTokens.get(i).token);
+                        record(i, finished(i, response));
+                    });
+            }
+        }
+
+        // Local models without label collage (skip_label_collage / notebook_mode): unload any
+        // loaded detector first, then run two passes (exclusive) or one pass.
+        async function twoPassesNoCollage() {
             const tokens = new Map();
-            const finishFields = Object.fromEntries(fields.filter(([k]) => ['llm_model', 'prompt', 'include_wfo', 'include_cop90', 'llm_thinking_level', 'output_batch', 'parallel'].includes(k)));
             phase = 'Reading labels';
             update();
             await pass(items.map((_, i) => i), (i) => api.postForm(items[i].file ? '/process' : '/process-url',
                 formFor([...fields, ['stage', 'ocr'], ['async', '1']], items[i]), sendOptions), (i, response) => {
                 if (response.staged && response.stage_token) {
                     tokens.set(i, { token: response.stage_token, filename: response.filename });
+                    pendingStageTokens.add(response.stage_token);
                     read += 1;
                     update();
                 } else {
@@ -1539,23 +1634,32 @@ export async function mount(panel) {
             phase = 'Parsing';
             update();
             await pass([...tokens.keys()], (i) => api.post('/v1/process/finish',
-                { ...finishFields, stage_token: tokens.get(i).token, async: true }, sendOptions),
-                (i, response) => record(i, finished(i, response)));
+                finishPayload({ stage: 'parse', stage_token: tokens.get(i).token, compact: true }), sendOptions),
+                (i, response) => {
+                    pendingStageTokens.delete(tokens.get(i).token);
+                    record(i, finished(i, response));
+                });
         }
 
         try {
-            if (staged) await twoPasses();
-            else await onePass();
+            if (frontload) {
+                await localFrontload();
+            } else {
+                if (usesLocal) {
+                    await api.post('/v1/detector/unload', {}, { background: true, timeoutMs: 15000 }).catch(() => {});
+                }
+                if (staged) await twoPassesNoCollage();
+                else await onePass();
+            }
         } finally {
             stopWatching();
             stageLine = '';
             showStage();
             ui.stop.hidden = true;
             update();
-            const finished = results.filter(Boolean);
             if (notice) ui.results.prepend(el('div', { class: 'notice notice-demo', role: 'alert' }, icon('alert', { size: 20 }), el('span', null, notice)));
-            batchDownloads(ui, finished, tag);
-            await finishOutput(batch);
+            const summary = await finishOutput(batch);
+            batchFinishedLinks(ui, summary, batch);
             setBusy(false);
         }
     }

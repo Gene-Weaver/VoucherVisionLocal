@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gc
 import json
 import logging
 import os
@@ -91,11 +92,17 @@ class ModelStageGate:
         self._active: dict[str, int] = {}
 
     @contextlib.contextmanager
-    def slot(self, key: str, limit: int):
+    def slot(self, key: str, limit: int, cancel=None):
+        from vvl.process_jobs import JobCancelled
+
         limit = max(1, int(limit))
         with self._cond:
             while self._active.get(key, 0) >= limit:
-                self._cond.wait()
+                if cancel is not None and cancel.is_set():
+                    raise JobCancelled()
+                self._cond.wait(0.25 if cancel is not None else None)
+            if cancel is not None and cancel.is_set():
+                raise JobCancelled()
             self._active[key] = self._active.get(key, 0) + 1
         try:
             yield
@@ -148,7 +155,7 @@ def combine_notices(engines) -> str | None:
 class VoucherVisionProcessor:
     """Image -> record. One instance per app; safe to call from several threads."""
 
-    ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "heif", "pdf"}
+    ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "heif", "webp", "bmp", "pdf"}
     MAX_CONTENT_LENGTH = 50 * 1024 * 1024  # 50 MB, room for multi-page PDFs
 
     def __init__(self, max_concurrent=MAX_CONCURRENT_REQUESTS, detector_factory=None, elevation_lookup=None):
@@ -203,13 +210,36 @@ class VoucherVisionProcessor:
                     logger.info("CollageEngine ready (label detector: %s)", detector.label)
         return self._collage_engine
 
-    def reset_collage(self):
-        """Forget the engine and any load error (after the detector's download), then load it again."""
+    def unload_collage(self) -> bool:
+        """Unload the label detector and release its GPU/unified/CPU memory."""
         with self._collage_init_lock:
+            engine = self._collage_engine
             self._collage_engine = None
             self._collage_error = None
             self._missing_logged = False
+        if engine is not None:
+            close_fn = getattr(engine, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    logger.debug("Closing label detector raised an error.", exc_info=True)
+            gc.collect()
+            logger.info("Unloaded label detector to free memory.")
+            return True
+        return False
+
+    def reset_collage(self):
+        """Forget the engine and any load error (after the detector's download), then load it again."""
+        self.unload_collage()
         threading.Thread(target=self.warm_up, name="vvl-detector-load", daemon=True).start()
+
+    def detector_pids(self) -> list[int]:
+        """Child PIDs owned by the label detector (e.g., cuda_worker.py) for /v1/metrics."""
+        engine = self._collage_engine
+        detector = getattr(engine, "detector", None) if engine is not None else None
+        fn = getattr(detector, "worker_pids", None)
+        return list(fn()) if callable(fn) else []
 
     def collage_status(self):
         """What the Setup page and `vvl doctor` show about the loaded detector."""
@@ -276,14 +306,14 @@ class VoucherVisionProcessor:
 
     # ----------------------------------------------------------- collage --
 
-    def _run_collage(self, image_path, *, use_original):
+    def _run_collage(self, image_path, *, use_original, cancel=None):
         """(collage_json_data, collage_ran). Falls back to the whole image when the
         label detector is not downloaded yet, finds no labels, or fails, instead of
         failing the request."""
         from textcollage.CollageEngine import whole_image
 
         engine = None if use_original else self.collage_engine
-        with self.collage_gate.slot():
+        with self.collage_gate.slot(cancel=cancel):
             if engine is None:
                 return whole_image(image_path), False
             started = time.perf_counter()
@@ -318,7 +348,9 @@ class VoucherVisionProcessor:
                               stage=None,
                               stage_token=None,
                               output=None,
-                              model_parallel=None):
+                              model_parallel=None,
+                              cancel_event=None,
+                              compact=False):
         """Process one image. Returns (result_dict, status_code).
 
         `output` (a vvl.outputs.OutputBatch) saves the input image, the label
@@ -334,6 +366,13 @@ class VoucherVisionProcessor:
         "parse" picks a saved result up by `stage_token` (no file needed) and
         finishes it, returning the same result a one-pass request returns.
         """
+        from vvl.process_jobs import JobCancelled
+
+        def check_cancelled():
+            if cancel_event is not None and cancel_event.is_set():
+                raise JobCancelled()
+
+        check_cancelled()
         if not self.throttler.acquire():
             return _error_payload("SERVER_BUSY", "Server is at maximum capacity. Please try again later."), 429
 
@@ -341,15 +380,19 @@ class VoucherVisionProcessor:
         model_stage = contextlib.ExitStack()
 
         def enter_model_stage():
+            check_cancelled()
             if model_parallel:
-                model_stage.enter_context(self.model_gate.slot(output.id if output is not None else "", model_parallel))
+                model_stage.enter_context(
+                    self.model_gate.slot(output.id if output is not None else "", model_parallel, cancel=cancel_event))
 
         try:
+            check_cancelled()
             if notebook_mode:
                 ocr_only = True
 
             resumed = None
             output_stem = None
+            resumed_from_collage = False
             if stage == "parse":
                 if parse_engine is None or prompt_path is None:
                     return _error_payload("INVALID_INPUT", "No parsing model or prompt was selected."), 400
@@ -366,6 +409,58 @@ class VoucherVisionProcessor:
                 text_collage_flag = resumed["text_collage_flag"]
                 engines_used = [types.SimpleNamespace(notice=resumed.get("ocr_notice")), parse_engine]
                 output_stem = resumed.get("output_stem")
+            elif stage_token and stage in ("llm", "ocr"):
+                if not ocr_engines:
+                    return _error_payload("INVALID_INPUT", "No OCR model was selected."), 400
+                if stage == "llm" and not ocr_only and (parse_engine is None or prompt_path is None):
+                    return _error_payload("INVALID_INPUT", "No parsing model or prompt was selected."), 400
+                try:
+                    resumed = stages.load(stage_token)
+                except stages.StageNotFound as exc:
+                    return _error_payload("STAGE_NOT_FOUND", str(exc)), 404
+                resumed_from_collage = True
+                original_filename = resumed["filename"]
+                url_source = resumed.get("url_source") or ""
+                collage_json_data = resumed["collage_info"]
+                text_collage_flag = resumed["text_collage_flag"]
+                output_stem = resumed.get("output_stem")
+                if collage_json_data.get("base64image_text_collage") is None:
+                    raise RuntimeError("Staged collage is missing image data.")
+                temp_dir = tempfile.mkdtemp(prefix="vvl-", dir=str(paths.ensure_dir(paths.temp_dir())))
+                safe_name = secure_filename(original_filename) or "collage.jpg"
+                collage_temp_path = os.path.join(temp_dir, f"collage_{safe_name}")
+                with open(collage_temp_path, "wb") as f:
+                    f.write(base64.b64decode(collage_json_data["base64image_text_collage"]))
+                engines_used = list(ocr_engines) + ([parse_engine] if (parse_engine and not ocr_only and stage == "llm") else [])
+                if ocr_prompt_option is None:
+                    if notebook_mode:
+                        ocr_prompt_option = "verbatim_notebook"
+                    elif ocr_only:
+                        ocr_prompt_option = "verbatim_with_annotations"
+                enter_model_stage()
+                check_cancelled()
+                ocr_info, ocr, _ocr_tokens_total = self.perform_ocr(
+                    collage_temp_path, ocr_engines, ocr_prompt_option, ocr_thinking_level=ocr_thinking_level)
+                check_cancelled()
+                if stage == "ocr" and not ocr_only:
+                    token = stages.save({
+                        "filename": original_filename, "url_source": url_source, "ocr_info": ocr_info, "ocr": ocr,
+                        "collage_info": collage_json_data, "text_collage_flag": text_collage_flag,
+                        "ocr_notice": combine_notices(ocr_engines),
+                        "output_stem": output_stem,
+                    })
+                    stages.discard(stage_token)
+                    return OrderedDict([
+                        ("staged", True),
+                        ("stage", "ocr"),
+                        ("stage_token", token),
+                        ("filename", original_filename),
+                        ("url_source", url_source),
+                        ("host", RESPONSE_HOST_NAME),
+                        ("ocr_info", sanitize_excel_record(ocr_info)),
+                        ("ocr", sanitize_for_storage(ocr)),
+                        ("engine_notice", combine_notices(ocr_engines)),
+                    ]), 200
 
             if resumed is None:
                 if not file.filename:
@@ -376,10 +471,11 @@ class VoucherVisionProcessor:
                         f'File type not allowed. Supported types: {", ".join(sorted(self.ALLOWED_EXTENSIONS))}',
                         details={"allowed_extensions": sorted(self.ALLOWED_EXTENSIONS)},
                     ), 415
-                if not ocr_engines:
-                    return _error_payload("INVALID_INPUT", "No OCR model was selected."), 400
-                if not ocr_only and (parse_engine is None or prompt_path is None):
-                    return _error_payload("INVALID_INPUT", "No parsing model or prompt was selected."), 400
+                if stage != "collage":
+                    if not ocr_engines:
+                        return _error_payload("INVALID_INPUT", "No OCR model was selected."), 400
+                    if not ocr_only and (parse_engine is None or prompt_path is None):
+                        return _error_payload("INVALID_INPUT", "No parsing model or prompt was selected."), 400
 
                 # --- STAGE 1: COLLAGE ENGINE PRE-PROCESSING ---
                 temp_dir = tempfile.mkdtemp(prefix="vvl-", dir=str(paths.ensure_dir(paths.temp_dir())))
@@ -398,7 +494,8 @@ class VoucherVisionProcessor:
                 elif skip_label_collage:
                     logger.info("[skip_label_collage] Not running CollageEngine; using the original image.")
                 collage_json_data, collage_ran = self._run_collage(
-                    original_temp_path, use_original=bool(notebook_mode or skip_label_collage))
+                    original_temp_path, use_original=bool(notebook_mode or skip_label_collage), cancel=cancel_event)
+                check_cancelled()
                 collage_json_data["base64image_input_resized"] = base64image_input_resized
 
                 if collage_json_data.get("base64image_text_collage") is None:
@@ -411,9 +508,31 @@ class VoucherVisionProcessor:
                 if output is not None:
                     output.save_collage(output_stem, collage_bytes)
 
-                engines_used = list(ocr_engines) + ([parse_engine] if (parse_engine and not ocr_only) else [])
                 text_collage_flag = "True" if collage_ran else "False"
                 original_filename = os.path.basename(file.filename)
+
+                if stage == "collage":
+                    # Frontloaded collage pass (local batches): save collage + metadata, then
+                    # unload the detector before running any LLM calls.
+                    token = stages.save({
+                        "stage": "collage",
+                        "filename": original_filename,
+                        "url_source": url_source,
+                        "collage_info": collage_json_data,
+                        "text_collage_flag": text_collage_flag,
+                        "output_stem": output_stem,
+                    })
+                    return OrderedDict([
+                        ("staged", True),
+                        ("stage", "collage"),
+                        ("stage_token", token),
+                        ("filename", original_filename),
+                        ("url_source", url_source),
+                        ("host", RESPONSE_HOST_NAME),
+                        ("text_collage", text_collage_flag),
+                    ]), 200
+
+                engines_used = list(ocr_engines) + ([parse_engine] if (parse_engine and not ocr_only) else [])
 
                 if ocr_prompt_option is None:
                     if notebook_mode:
@@ -422,8 +541,10 @@ class VoucherVisionProcessor:
                         ocr_prompt_option = "verbatim_with_annotations"
 
                 enter_model_stage()
+                check_cancelled()
                 ocr_info, ocr, _ocr_tokens_total = self.perform_ocr(
                     collage_temp_path, ocr_engines, ocr_prompt_option, ocr_thinking_level=ocr_thinking_level)
+                check_cancelled()
 
                 if stage == "ocr" and not ocr_only:
                     # First pass of a two-pass batch: keep the OCR result for the parsing pass.
@@ -499,6 +620,7 @@ class VoucherVisionProcessor:
             else:
                 vv_results, parsed = self.process_voucher_vision(
                     ocr, prompt_path, parse_engine, llm_thinking_level=llm_thinking_level)
+                check_cancelled()
 
                 # World Flora Online arrives in Phase 3 (VoucherVisionGO also
                 # returns "" when no WFO lookup is available).
@@ -538,6 +660,11 @@ class VoucherVisionProcessor:
                     }),
                 ])
 
+            # Release the model concurrency slot immediately after LLM calls so COP90 HTTP
+            # lookups and spreadsheet writes do not block the next image from entering OCR/parse.
+            model_stage.close()
+            check_cancelled()
+
             if include_cop90 and elevation_enabled:
                 fj = results.get("formatted_json")
                 if isinstance(fj, dict):
@@ -565,13 +692,28 @@ class VoucherVisionProcessor:
                 results["total_request_cost_usd"] = 0.0
 
             results["engine_notice"] = combine_notices(engines_used)
+            check_cancelled()
             if resumed is not None:
                 stages.discard(stage_token)
+            saved_stem = None
             if output is not None:
-                output.save_result(output_stem or output.reserve(original_filename), results)
+                saved_stem = output_stem or output.reserve(original_filename)
+                output.save_result(saved_stem, results)
             logger.info("Processing completed successfully")
+            if compact and output is not None:
+                compact_results = OrderedDict(results)
+                ci = compact_results.get("collage_info")
+                if isinstance(ci, dict):
+                    compact_results["collage_info"] = {
+                        k: v for k, v in ci.items()
+                        if k not in ("base64image_text_collage", "base64image_input_resized")
+                    }
+                compact_results["output_stem"] = saved_stem
+                return compact_results, 200
             return results, 200
 
+        except JobCancelled:
+            raise
         except EngineError as e:
             logger.error("Engine failed (request_id=%s, code=%s): %s", current_request_id(), e.code, e)
             return _error_payload(e.code, str(e)), e.status

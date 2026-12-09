@@ -132,20 +132,24 @@ def test_generation_route(client, auth, vvl_env):
     assert body["parse"]["applicable"] == {"reasoning": True, "strength": False, "output_length": True, "image_detail": False}
     parse = body["parse"]["models"][0]
     assert parse["controls"]["reasoning"]["literal"]["on"] == {"request": {"chat_template_kwargs": {"enable_thinking": True}}}
-    assert parse["sent"]["chat_template_kwargs"] == {"enable_thinking": False} and parse["sent"]["max_tokens"] == 2048
+    assert parse["sent"]["chat_template_kwargs"] == {"enable_thinking": True} and parse["sent"]["max_tokens"] == 8192
     assert [c["model_id"] for c in body["context"]["models"]] == ["local:qwen3-vl-32b-q8", "local:qwen3.6-27b-q8"]
     assert body["context"]["min"] == 8192 and body["context"]["models"][0]["value"] == "auto"
 
     body = client.put("/v1/generation", headers=auth, json={
-        "parse": {"reasoning": "on"}, "context": {"local:qwen3-vl-32b-q8": 32768}}).get_json()
-    assert body["parse"]["values"]["reasoning"] == "on" and body["parse"]["values"]["output_length"] == "standard"
-    assert body["parse"]["models"][0]["sent"]["chat_template_kwargs"] == {"enable_thinking": True}
-    assert body["parse"]["models"][0]["sent"]["max_tokens"] == 8192
+        "parse": {"reasoning": "off"}, "context": {"local:qwen3-vl-32b-q8": 32768}}).get_json()
+    assert body["parse"]["values"]["reasoning"] == "off" and body["parse"]["values"]["output_length"] == "standard"
+    assert body["parse"]["models"][0]["sent"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["parse"]["models"][0]["sent"]["max_tokens"] == 2048
     ctx = {c["model_id"]: c for c in body["context"]["models"]}
     assert ctx["local:qwen3-vl-32b-q8"]["value"] == 32768
-    assert ctx["local:qwen3.6-27b-q8"]["mode"] == "auto_max", "reasoning on: as large as fits"
+    assert ctx["local:qwen3.6-27b-q8"]["mode"] == "auto", "reasoning off: minimal context"
     saved = yaml.safe_load(vvl_env["VVL_SETTINGS_PATH"].read_text())
     assert saved["generation"]["context"] == {"local:qwen3-vl-32b-q8": 32768}
+
+    body = client.put("/v1/generation", headers=auth, json={"parse": {"reasoning": "on"}}).get_json()
+    ctx = {c["model_id"]: c for c in body["context"]["models"]}
+    assert ctx["local:qwen3.6-27b-q8"]["mode"] == "auto_max", "reasoning on: as large as fits"
 
     body = client.put("/v1/generation", headers=auth, json={"context": {"local:qwen3-vl-32b-q8": "auto"}}).get_json()
     assert {c["model_id"]: c["value"] for c in body["context"]["models"]}["local:qwen3-vl-32b-q8"] == "auto"
@@ -159,7 +163,7 @@ def test_muse_strength_is_sent_while_reasoning_is_on():
     on = generation.step_request(muse, "ocr", chosen(ocr={"reasoning": "on", "strength": "medium"}))
     assert on["extra_body"] == {"chat_template_kwargs": {"reasoning_strength": "medium"}}
     assert on["strength"] == "medium"
-    default = generation.step_request(muse, "parse", chosen(parse={"reasoning": "on"}))
+    default = generation.step_request(muse, "parse", chosen(parse={"reasoning": "on", "strength": None}))
     assert default["extra_body"] == {"chat_template_kwargs": {"reasoning_strength": "high"}}, \
         "no strength chosen: the model's default level"
     off = generation.step_request(muse, "ocr", chosen(ocr={"strength": "xhigh"}))
@@ -218,8 +222,12 @@ def test_openrouter_models_in_generation_route(client, auth, vvl_env, monkeypatc
     ocr_m = body["ocr"]["models"][0]
     assert ocr_m["controls"]["strength"] == {"options": ["low", "medium", "high"], "default": "low"}
     assert ocr_m["controls"]["image_detail"]["needs_engine_restart"] is False
-    assert ocr_m["sent"]["reasoning"] == {"effort": "none", "exclude": True}
-    assert ocr_m["sent"]["max_tokens"] == 8192
+    assert ocr_m["sent"]["reasoning"] == {"effort": "low", "exclude": True}
+    assert ocr_m["sent"]["max_tokens"] == 16384
+
+    off = client.put("/v1/generation", headers=auth, json={"ocr": {"reasoning": "off"}}).get_json()
+    assert off["ocr"]["models"][0]["sent"]["reasoning"] == {"enabled": False}
+    assert off["ocr"]["models"][0]["sent"]["max_tokens"] == 8192
 
     updated = client.put("/v1/generation", headers=auth, json={
         "ocr": {"reasoning": "on", "strength": "medium", "output_length": "long", "image_detail": "high"},

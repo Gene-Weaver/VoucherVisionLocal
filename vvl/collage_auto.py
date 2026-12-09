@@ -27,6 +27,7 @@ import threading
 
 # Memory one builder may need: the decoded image, its crops and the encoded copies.
 BUILDER_BYTES = 384 * 1024 * 1024
+MEMORY_RESERVE_BYTES = 1024 * 1024 * 1024   # leave OS headroom before sizing builders
 START_BUILDERS = 4          # before anything was measured
 MAX_BUILDERS = 16
 SMOOTHING = 0.2             # weight of the newest measurement
@@ -83,7 +84,8 @@ class CollageGate:
         cores = max(1, int(self._cores() or 1))
         by_cores = max(1, cores - 1) if cores > 2 else cores
         free = self._free_memory()
-        by_memory = max(1, int(free // BUILDER_BYTES)) if free is not None else MAX_BUILDERS
+        usable = max(0, free - MEMORY_RESERVE_BYTES) if free is not None else None
+        by_memory = max(1, int(usable // BUILDER_BYTES)) if usable is not None else MAX_BUILDERS
         if self._total_seconds is None:
             by_detector = START_BUILDERS
         elif self._detector_seconds <= 0.0:
@@ -100,13 +102,19 @@ class CollageGate:
         return max(1, min(MAX_BUILDERS, *self._limits().values()))
 
     @contextlib.contextmanager
-    def slot(self):
+    def slot(self, cancel=None):
+        from vvl.process_jobs import JobCancelled
+
         with self._cond:
             self._waiting += 1
             try:
                 while self._active >= self._limit_locked():
-                    # Woken when a builder finishes; the timeout re-reads the free memory.
-                    self._cond.wait(1.0)
+                    if cancel is not None and cancel.is_set():
+                        raise JobCancelled()
+                    # Woken when a builder finishes; the timeout re-reads free memory and checks cancel.
+                    self._cond.wait(0.25 if cancel is not None else 1.0)
+                if cancel is not None and cancel.is_set():
+                    raise JobCancelled()
             finally:
                 self._waiting -= 1
             self._active += 1

@@ -394,8 +394,9 @@ def test_process_through_openrouter(or_app, auth, fake_server):
 
 
 def test_openrouter_uses_generation_settings_and_off_fallback(fake_server):
-    # When thinking_level is omitted (desktop UI), generation settings drive reasoning off -> none/minimal/low fallback.
+    # When thinking_level is omitted (desktop UI), generation settings drive reasoning off -> enabled:false -> none -> minimal -> low.
     fake_server.routes[CHAT] = [
+        (400, {"error": {"code": 400, "message": "enabled false not supported"}}),
         (400, {"error": {"code": 400, "message": "effort none not supported"}}),
         reply("Jouvea pilosa"),
     ]
@@ -404,9 +405,10 @@ def test_openrouter_uses_generation_settings_and_off_fallback(fake_server):
     })
     res = engine.ocr(OCRRequest(image_path=str(FIXTURE_IMAGE), prompt_text="OCR.", prompt_key="k", thinking_level=""))
     assert res.text == "Jouvea pilosa"
-    first, second = (json.loads(b) for b in fake_server.bodies[-2:])
-    assert first["reasoning"] == {"effort": "none", "exclude": True}
-    assert second["reasoning"] == {"effort": "minimal", "exclude": True}
-    assert second["max_tokens"] == 8192
-    assert second["messages"][0]["content"][0]["image_url"]["detail"] == "high"
+    first, second, third = (json.loads(b) for b in fake_server.bodies[-3:])
+    assert first["reasoning"] == {"enabled": False}
+    assert second["reasoning"] == {"effort": "none", "exclude": True}
+    assert third["reasoning"] == {"effort": "minimal", "exclude": True}
+    assert third["max_tokens"] == 8192
+    assert third["messages"][0]["content"][0]["image_url"]["detail"] == "high"
     assert res.thinking_budget_requested == "minimal"

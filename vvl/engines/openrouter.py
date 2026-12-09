@@ -68,8 +68,8 @@ BACKOFF_SECONDS = (2.0, 5.0, 10.0, 20.0)
 MAX_TOKENS = {"ocr": 8192, "parse": 8192}
 MAX_TOKENS_REASONING = {"ocr": 16384, "parse": 16384}
 SCHEMA_FALLBACK_STATUS = (400, 404, 422)
-# "Reasoning off" asks for these in turn until OpenRouter accepts one.
-OFF_EFFORTS = ("none", "minimal", "low")
+# "Reasoning off" tries `enabled: false` first (Anthropic/OpenRouter standard), then effort fallbacks.
+OFF_EFFORTS = ("off", "none", "minimal", "low")
 
 _log_lock = threading.Lock()
 
@@ -196,7 +196,10 @@ class OpenRouterEngine:
         effective_reasoning = ""
         if reasons:
             include = os.environ.get("VVL_OPENROUTER_INCLUDE_REASONING") == "1"
-            if effort is not None:
+            if effort == "off":
+                extra["reasoning"] = {"enabled": False}
+                effective_reasoning = "off"
+            elif effort is not None:
                 extra["reasoning"] = {"effort": effort, "exclude": not include}
                 effective_reasoning = effort
             elif os.environ.get("VVL_OPENROUTER_REASONING") == "default":
@@ -209,8 +212,8 @@ class OpenRouterEngine:
                 extra["reasoning"] = {"effort": gen_req["strength"] or "low", "exclude": not include}
                 effective_reasoning = gen_req["strength"] or "low"
             else:
-                extra["reasoning"] = {"effort": "none", "exclude": not include}
-                effective_reasoning = "none"
+                extra["reasoning"] = {"enabled": False}
+                effective_reasoning = "off"
         env_detail = os.environ.get("VVL_OPENROUTER_IMAGE_DETAIL") if step == "ocr" else None
         detail = env_detail if env_detail in ("high", "low", "auto") else gen_req.get("image_detail")
         return (
@@ -316,10 +319,13 @@ class OpenRouterEngine:
                     return result, effective_reasoning
                 except EngineError as error:
                     last = error
-                    if getattr(error, "upstream_status", None) not in SCHEMA_FALLBACK_STATUS:
+                    status = getattr(error, "upstream_status", None)
+                    if status not in SCHEMA_FALLBACK_STATUS:
+                        break
+                    if status == 404 and self._provider.get("zdr") and "data policy" in str(error).lower():
                         break
                     logger.info("OpenRouter refused the request for %s (HTTP %s; reasoning %s, schema %s).",
-                                self.slug, error.upstream_status, effort, use_schema)
+                                self.slug, status, effort, use_schema)
         raise self._friendly(last) from None
 
     def ocr(self, request: OCRRequest):

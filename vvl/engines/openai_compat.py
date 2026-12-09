@@ -19,9 +19,13 @@ timeout is not retried, because the request may still be running.
 from __future__ import annotations
 
 import base64
+import datetime
+import email.utils
 import json
 import logging
+import random
 import re
+import threading
 import time
 import dataclasses
 from dataclasses import dataclass, field
@@ -39,9 +43,34 @@ from vvl.engines.base import (
 
 logger = logging.getLogger(__name__)
 
-RETRY_STATUS = {429, 502, 503, 504}
+RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 _THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
 _FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S)
+
+_shared_client_lock = threading.Lock()
+_shared_client: httpx.Client | None = None
+
+
+def _get_shared_client() -> httpx.Client:
+    """Thread-safe pooled HTTP client shared across requests to avoid per-request TLS handshakes."""
+    global _shared_client
+    with _shared_client_lock:
+        if _shared_client is None or _shared_client.is_closed:
+            _shared_client = httpx.Client(
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=36),
+            )
+        return _shared_client
+
+
+def close_shared_client() -> None:
+    global _shared_client
+    with _shared_client_lock:
+        client, _shared_client = _shared_client, None
+    if client is not None and not client.is_closed:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @dataclass
@@ -157,51 +186,51 @@ class OpenAICompatEngine:
     def _post(self, body: dict) -> dict:
         url = self.config.base_url.rstrip("/") + "/chat/completions"
         timeout = httpx.Timeout(self.config.timeout_seconds, connect=self.config.connect_timeout_seconds)
-        client = self._client or httpx.Client(timeout=timeout)
+        client = self._client or _get_shared_client()
         who = self.config.service_label
-        try:
-            attempt = 0
-            while True:
-                try:
-                    response = client.post(url, json=body, headers=self._headers(), timeout=timeout)
-                except httpx.ReadTimeout:
-                    raise self._error(f"{who} did not answer within {int(self.config.timeout_seconds)} seconds.") from None
-                except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
-                        httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                    if attempt < self.config.max_retries:
-                        self._backoff(attempt)
-                        attempt += 1
-                        continue
-                    raise self._error(f"Could not reach {who.lower() if who.startswith('The ') else who} "
-                                      f"({type(exc).__name__}).") from None
-                except httpx.HTTPError as exc:
-                    raise self._error(f"The request to {who.lower()} failed ({type(exc).__name__}).") from None
-                self._report(body, response)
-                if response.status_code in RETRY_STATUS and attempt < self.config.max_retries:
-                    self._backoff(attempt, response)
+        attempt = 0
+        while True:
+            try:
+                response = client.post(url, json=body, headers=self._headers(), timeout=timeout)
+            except httpx.ReadTimeout:
+                raise self._error(f"{who} did not answer within {int(self.config.timeout_seconds)} seconds.") from None
+            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
+                    httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                if attempt < self.config.max_retries:
+                    self._backoff(attempt)
                     attempt += 1
                     continue
-                if response.status_code != 200:
-                    error = self._error(self._describe_http_error(response))
-                    error.upstream_status = response.status_code
+                raise self._error(f"Could not reach {who.lower() if who.startswith('The ') else who} "
+                                  f"({type(exc).__name__}).") from None
+            except httpx.HTTPError as exc:
+                raise self._error(f"The request to {who.lower()} failed ({type(exc).__name__}).") from None
+            self._report(body, response)
+            if response.status_code in RETRY_STATUS and attempt < self.config.max_retries:
+                self._backoff(attempt, response)
+                attempt += 1
+                continue
+            if response.status_code != 200:
+                error = self._error(self._describe_http_error(response))
+                error.upstream_status = response.status_code
+                raise error
+            try:
+                data = response.json()
+            except ValueError:
+                raise self._error(f"{who} sent a reply that is not JSON.") from None
+            if not isinstance(data, dict) or not isinstance(data.get("choices"), list) or not data["choices"]:
+                # Some hosted services report a failure inside an HTTP 200 reply.
+                inner = data.get("error") if isinstance(data, dict) else None
+                if isinstance(inner, dict) and inner.get("message"):
+                    code = inner.get("code")
+                    if isinstance(code, int) and code in RETRY_STATUS and attempt < self.config.max_retries:
+                        self._backoff(attempt, response)
+                        attempt += 1
+                        continue
+                    error = self._error(f"{who} reported an error: {str(inner['message'])[:300]}.")
+                    error.upstream_status = code if isinstance(code, int) else None
                     raise error
-                try:
-                    data = response.json()
-                except ValueError:
-                    raise self._error(f"{who} sent a reply that is not JSON.") from None
-                if not isinstance(data, dict) or not isinstance(data.get("choices"), list) or not data["choices"]:
-                    # Some hosted services report a failure inside an HTTP 200 reply.
-                    inner = data.get("error") if isinstance(data, dict) else None
-                    if isinstance(inner, dict) and inner.get("message"):
-                        error = self._error(f"{who} reported an error: {str(inner['message'])[:300]}.")
-                        code = inner.get("code")
-                        error.upstream_status = code if isinstance(code, int) else None
-                        raise error
-                    raise self._error(f"{who} sent a reply without any choices.")
-                return data
-        finally:
-            if self._client is None:
-                client.close()
+                raise self._error(f"{who} sent a reply without any choices.")
+            return data
 
     def _report(self, body: dict, response: httpx.Response) -> None:
         hook = self.config.on_exchange
@@ -216,13 +245,34 @@ class OpenAICompatEngine:
         except Exception:  # noqa: BLE001 - a log must never break a request
             logger.debug("Exchange hook failed.", exc_info=True)
 
+    @staticmethod
+    def _parse_retry_after(value: str | None) -> float | None:
+        if not value:
+            return None
+        text = value.strip()
+        try:
+            secs = float(text)
+            return max(0.0, min(60.0, secs))
+        except ValueError:
+            pass
+        try:
+            dt = email.utils.parsedate_to_datetime(text)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            delta = (dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+            return max(0.0, min(60.0, delta))
+        except (TypeError, ValueError):
+            return None
+
     def _backoff(self, attempt: int, response: httpx.Response | None = None) -> None:
         delays = self.config.retry_backoff_seconds or (1.0,)
-        delay = delays[min(attempt, len(delays) - 1)]
+        delay = float(delays[min(attempt, len(delays) - 1)])
+        if delay > 0:
+            delay *= random.uniform(0.75, 1.25)
         if response is not None:
-            retry_after = response.headers.get("Retry-After")
-            if retry_after and retry_after.isdigit():
-                delay = min(30.0, float(retry_after))
+            parsed = self._parse_retry_after(response.headers.get("Retry-After"))
+            if parsed is not None:
+                delay = parsed
         self._sleep(delay)
 
     def _describe_http_error(self, response: httpx.Response) -> str:

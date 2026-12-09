@@ -448,7 +448,7 @@ def openrouter_step_request(model_id: str, step: str, settings: dict, model: dic
     if reasoning == "on":
         extra_body["reasoning"] = {"effort": strength, "exclude": True}
     elif reasoning == "off":
-        extra_body["reasoning"] = {"effort": "none", "exclude": True}
+        extra_body["reasoning"] = {"enabled": False}
     image_detail = None
     if step == "ocr" and (model is None or model.get("vision")):
         if chosen.get("image_detail") == "high":
@@ -475,13 +475,13 @@ def _describe_openrouter_step(model_id: str, step: str, settings: dict, model: d
     if reasoning is not None:
         controls["reasoning"] = {
             "options": ["off", "on"],
-            "model_default": "off",
+            "model_default": "on",
             "can_turn_off": True,
             "literal": {
-                "off": {"request": {"reasoning": {"effort": "none", "exclude": True}}},
+                "off": {"request": {"reasoning": {"enabled": False}}},
                 "on": {"request": {"reasoning": {"effort": "{strength}", "exclude": True}}},
             },
-            "note": "Falls back to minimal/low if the model cannot turn reasoning fully off.",
+            "note": "Falls back to none/minimal/low if the model cannot turn reasoning fully off.",
         }
         controls["strength"] = {"options": list(OPENROUTER_STRENGTH_LEVELS), "default": "low"}
     controls["output_length"] = {

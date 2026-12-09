@@ -258,3 +258,61 @@ def test_parallel_limits_the_images_with_the_models(client, auth, flask_app):
     # All six collages were built while the first model calls were still running.
     assert len(collages) == 6 and max(collages) - min(collages) < 0.4
     assert post_async(client, auth, parallel="0").status_code == 400
+
+
+def test_frontloaded_collage_unload_and_llm_finish_with_compact(client, auth, flask_app):
+    """Frontload collage -> unload detector -> finish LLM with compact response + on-demand full item."""
+    batch = client.post("/v1/output/batches", headers=auth, json={"name": "frontload"}).get_json()
+    job1 = post_async(client, auth, stage="collage", output_batch=batch["id"]).get_json()["job"]
+    staged = collect(client, auth, [job1])["done"][job1]["body"]
+    assert staged["staged"] is True and staged["stage"] == "collage" and staged["stage_token"]
+
+    unloaded = client.post("/v1/detector/unload", headers=auth)
+    assert unloaded.status_code == 200 and "unloaded" in unloaded.get_json()
+
+    queued = client.post("/v1/process/finish", headers=auth, json={
+        "stage": "llm", "stage_token": staged["stage_token"],
+        "engines": ["demo:mock"], "llm_model": "demo:mock",
+        "output_batch": batch["id"], "compact": True, "async": True,
+    })
+    assert queued.status_code == 202
+    job2 = queued.get_json()["job"]
+    compact_body = collect(client, auth, [job2])["done"][job2]["body"]
+    assert compact_body["formatted_json"]
+    assert "base64image_text_collage" not in compact_body["collage_info"]
+    assert "base64image_input_resized" not in compact_body["collage_info"]
+    assert compact_body["output_stem"]
+
+    # Full JSON is saved on disk and retrievable on demand via GET /v1/output/batches/<id>/item/<stem>.
+    full = client.get(f"/v1/output/batches/{batch['id']}/item/{compact_body['output_stem']}", headers=auth)
+    assert full.status_code == 200
+    full_body = full.get_json()
+    assert full_body["collage_info"]["base64image_text_collage"]
+    assert full_body["collage_info"]["base64image_input_resized"]
+
+
+def test_cooperative_cancel_stops_jobs_waiting_in_model_gate(client, auth, flask_app):
+    """Cancelling jobs parked in ModelStageGate stops them before perform_ocr runs."""
+    processor = flask_app.extensions["vvl"]["processor"]
+    real_ocr = processor.perform_ocr
+    entered = threading.Event()
+    release = threading.Event()
+    ocr_calls = []
+
+    def blocking_ocr(*args, **kwargs):
+        ocr_calls.append(1)
+        entered.set()
+        release.wait(10)
+        return real_ocr(*args, **kwargs)
+
+    processor.perform_ocr = blocking_ocr
+    first = post_async(client, auth, parallel="1", ocr_only="true").get_json()["job"]
+    assert entered.wait(10)
+    waiters = [post_async(client, auth, parallel="1", ocr_only="true").get_json()["job"] for _ in range(3)]
+    time.sleep(0.15)
+    assert client.post("/v1/process/cancel", headers=auth, json={"ids": waiters}).get_json() == {"cancelled": 3}
+    release.set()
+    got = collect(client, auth, [first], wait=10)
+    assert got["done"][first]["status"] == 200
+    time.sleep(0.2)
+    assert len(ocr_calls) == 1, "cancelled jobs waiting on ModelStageGate must never enter OCR"

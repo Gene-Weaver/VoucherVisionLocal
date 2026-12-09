@@ -116,10 +116,17 @@ def test_parse_json_reply_helper():
 
 
 def test_retry_on_transient_status(fake_server):
-    fake_server.routes[PATH] = [(503, {"error": {"message": "Loading model"}}), (502, {}), reply("ok")]
+    fake_server.routes[PATH] = [(503, {"error": {"message": "Loading model"}}), (500, {}), reply("ok")]
     result = make_engine(fake_server).ocr(OCRRequest(image_path=str(FIXTURE_IMAGE), prompt_text="p", prompt_key="k"))
     assert result.text == "ok"
     assert len([r for r in fake_server.requests if r["path"] == PATH]) == 3
+
+
+def test_retry_on_http_200_embedded_transient_error(fake_server):
+    fake_server.routes[PATH] = [(200, {"error": {"code": 502, "message": "Provider hiccup"}}), reply("recovered")]
+    result = make_engine(fake_server).ocr(OCRRequest(image_path=str(FIXTURE_IMAGE), prompt_text="p", prompt_key="k"))
+    assert result.text == "recovered"
+    assert len([r for r in fake_server.requests if r["path"] == PATH]) == 2
 
 
 def test_retry_is_bounded(fake_server):

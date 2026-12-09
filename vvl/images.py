@@ -88,8 +88,8 @@ def process_uploaded_file_with_resize(file, max_pixels=DEFAULT_MAX_PIXELS):
     image.load()
     original_filename = file.filename
     width, height = image.size
-    is_heic = bool(original_filename) and original_filename.lower().endswith((".heic", ".heif"))
-    if width * height <= max_pixels and not is_heic:
+    reencode_ext = bool(original_filename) and original_filename.lower().endswith((".heic", ".heif", ".webp", ".bmp"))
+    if width * height <= max_pixels and not reencode_ext:
         file.stream.seek(0)
         return file
 

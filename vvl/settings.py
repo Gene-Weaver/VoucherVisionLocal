@@ -90,8 +90,8 @@ DEFAULTS: dict[str, Any] = {
                "idle_stop_minutes": 15, "staged_batches": False},
     # context: {model id: number of tokens}; a model that is not listed uses the automatic size.
     "generation": {
-        "ocr": {"reasoning": "off", "strength": "high", "output_length": "standard", "image_detail": "standard"},
-        "parse": {"reasoning": "off", "strength": "high", "output_length": "standard"},
+        "ocr": {"reasoning": "on", "strength": "low", "output_length": "standard", "image_detail": "standard"},
+        "parse": {"reasoning": "on", "strength": "low", "output_length": "standard"},
         "context": {},
     },
     "openrouter": {"models": [], "concurrency": 32, "private_only": False},

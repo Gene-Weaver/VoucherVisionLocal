@@ -25,6 +25,13 @@ def detector_status():
     return jsonify(detector_payload())
 
 
+@bp.post("/v1/detector/unload")
+def detector_unload():
+    """Unload the label detector to free GPU/unified/CPU memory before running a local LLM."""
+    unloaded = vvl_state()["processor"].unload_collage()
+    return jsonify({"unloaded": unloaded})
+
+
 @bp.post("/v1/detector/install")
 def detector_install():
     """Start (or retry) the download. Returns the running job if one is already going."""

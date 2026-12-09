@@ -39,8 +39,12 @@ class JobsFull(RuntimeError):
     pass
 
 
+class JobCancelled(Exception):
+    """Raised inside a background job when its cancel event is set."""
+
+
 class _Job:
-    __slots__ = ("id", "state", "status", "body", "finished_at", "cancelled")
+    __slots__ = ("id", "state", "status", "body", "finished_at", "cancelled", "cancel_event")
 
     def __init__(self, job_id: str):
         self.id = job_id
@@ -49,6 +53,7 @@ class _Job:
         self.body = None
         self.finished_at = None
         self.cancelled = False
+        self.cancel_event = threading.Event()
 
 
 class ProcessJobs:
@@ -60,7 +65,7 @@ class ProcessJobs:
 
     # ------------------------------------------------------------ submit --
 
-    def submit(self, work, on_error) -> str:
+    def submit(self, work, on_error, *, pass_cancel: bool = False) -> str:
         """Run `work() -> (body, status)` in the background. `on_error(exc) -> (body, status)`
         turns an exception into the answer the plain request would have given."""
         job = _Job(uuid.uuid4().hex)
@@ -69,17 +74,22 @@ class ProcessJobs:
             if len(self._jobs) >= MAX_JOBS:
                 raise JobsFull("Too many images are waiting. Collect the finished results first.")
             self._jobs[job.id] = job
-        self._pool.submit(self._run, job, work, on_error)
+        self._pool.submit(self._run, job, work, on_error, pass_cancel)
         return job.id
 
-    def _run(self, job: _Job, work, on_error) -> None:
+    def _run(self, job: _Job, work, on_error, pass_cancel: bool = False) -> None:
         with self._cond:
-            if job.cancelled:
+            if job.cancelled or job.cancel_event.is_set():
                 self._jobs.pop(job.id, None)
                 return
             job.state = "running"
         try:
-            body, status = work()
+            body, status = work(job.cancel_event) if pass_cancel else work()
+        except JobCancelled:
+            with self._cond:
+                self._jobs.pop(job.id, None)
+                self._cond.notify_all()
+            return
         except BaseException as exc:  # noqa: BLE001 - a job always ends with an answer
             try:
                 body, status = on_error(exc)
@@ -87,7 +97,7 @@ class ProcessJobs:
                 logger.exception("A background image job failed and its error could not be reported.")
                 body, status = {"error": "The request could not be completed.", "error_code": "INTERNAL_ERROR"}, 500
         with self._cond:
-            if job.cancelled:
+            if job.cancelled or job.cancel_event.is_set():
                 self._jobs.pop(job.id, None)
             else:
                 job.state, job.body, job.status, job.finished_at = "done", body, status, self._clock()
@@ -106,6 +116,7 @@ class ProcessJobs:
         ids = [str(i) for i in ids][:MAX_IDS_PER_CALL]
         deadline = self._clock() + max(0.0, min(float(wait_seconds or 0.0), MAX_WAIT_SECONDS))
         with self._cond:
+            self._purge_locked()
             while True:
                 done, pending, unknown = {}, [], []
                 for job_id in ids:
@@ -129,8 +140,8 @@ class ProcessJobs:
         }
 
     def cancel(self, ids) -> int:
-        """Forget these jobs. One that has not started never runs; one that is running
-        finishes its model call and its result is dropped. Returns how many were known."""
+        """Cancel these jobs. Queued jobs never run; running jobs are signaled via cancel_event
+        to stop at the next gate or stage boundary without writing outputs."""
         count = 0
         with self._cond:
             for job_id in [str(i) for i in ids][:MAX_JOBS]:
@@ -139,10 +150,17 @@ class ProcessJobs:
                     continue
                 count += 1
                 job.cancelled = True
+                job.cancel_event.set()
                 if job.state == "done":
                     del self._jobs[job_id]
             self._cond.notify_all()
         return count
+
+    def cancel_all(self) -> int:
+        """Cancel every active and queued job (used during shutdown)."""
+        with self._cond:
+            ids = list(self._jobs)
+        return self.cancel(ids)
 
     def status(self) -> dict:
         with self._cond:
@@ -150,4 +168,5 @@ class ProcessJobs:
         return {"queued": states.count("queued"), "running": states.count("running"), "done": states.count("done")}
 
     def shutdown(self) -> None:
+        self.cancel_all()
         self._pool.shutdown(wait=False, cancel_futures=True)
