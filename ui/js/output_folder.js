@@ -3,7 +3,7 @@
 
 import { api, toast, toastError } from './api.js';
 import { el, icon, infoTip, replace } from './dom.js';
-import { emit, updateCachedSettings } from './state.js';
+import { emit, on, updateCachedSettings } from './state.js';
 
 let cardCount = 0;
 
@@ -83,6 +83,7 @@ export function mountOutputFolder(host, { onSaved = null } = {}) {
     const inputId = `${prefix}Dir`;
     const input = el('input', { type: 'text', id: inputId, spellcheck: 'false', autocomplete: 'off' });
     const note = el('p', { class: 'help-text' });
+    const warnings = el('div');
     const save = el('button', { type: 'button', class: 'button', onclick: () => saveFolder(input.value.trim()) }, 'Save');
     const useDefault = el('button', { type: 'button', class: 'button-secondary', onclick: () => saveFolder(null) }, 'Use default');
     const browse = canPickFolders()
@@ -119,10 +120,21 @@ export function mountOutputFolder(host, { onSaved = null } = {}) {
             item.required ? el('span', { class: 'output-req-tag' }, 'Required') : null);
     });
 
-    function show(output) {
+    function showWarnings(list) {
+        replace(warnings, (list || []).map((w) => el('div', { class: 'notice notice-warn', role: 'alert' }, icon('alert', { size: 18 }), el('span', null, (w && w.message) || String(w)))));
+    }
+
+    function show(output, extraWarnings = null) {
         if (document.activeElement !== input) input.value = (output && output.dir) || '';
         useDefault.hidden = Boolean(output && output.is_default);
         note.textContent = output && output.is_default ? 'Using default folder.' : `Default: ${(output && output.default_dir) || ''}`;
+        if (extraWarnings) {
+            showWarnings(extraWarnings);
+        } else if (output && output.synced_folder) {
+            showWarnings([{ message: `This folder is inside ${output.synced_folder}. Syncing during a batch can slow down or lock spreadsheets.` }]);
+        } else {
+            showWarnings([]);
+        }
         const types = (output && output.output_types) || {};
         for (const item of OUTPUT_TYPES) {
             if (!item.required && checkboxes[item.key]) {
@@ -140,9 +152,9 @@ export function mountOutputFolder(host, { onSaved = null } = {}) {
         useDefault.disabled = true;
         try {
             const saved = await api.put('/v1/settings', { output_dir: value });
-            const { warnings: _warnings, ...settings } = saved || {};
+            const { warnings: list, ...settings } = saved || {};
             updateCachedSettings(settings);
-            show(await loadOutput());
+            show(await loadOutput(), list && list.length ? list : null);
             toast('Results folder saved.', 'success');
             emit('output-changed');
             if (onSaved) onSaved();
@@ -185,11 +197,13 @@ export function mountOutputFolder(host, { onSaved = null } = {}) {
             infoTip('Where runs are saved. Each run creates a dated folder here unless you add to an existing one.', 'start')),
         el('div', { class: 'row row-grow' }, input, browse, save, useDefault),
         note,
+        warnings,
         el('div', { class: 'output-types-block' },
             el('div', { class: 'mf-header-row' },
                 el('span', { class: 'output-types-heading' }, 'Saved outputs'),
                 infoTip('JSON is always saved. Turn other folders on or off as needed.', 'start')),
             el('div', { class: 'output-types-row' }, typeChecks))));
+    on('output-changed', refresh);
     refresh();
     return { refresh };
 }

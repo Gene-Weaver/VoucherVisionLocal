@@ -250,7 +250,7 @@ export function downloadBlob(blob, filename) {
     setTimeout(() => {
         a.remove();
         URL.revokeObjectURL(url);
-    }, 200);
+    }, 60000);
 }
 
 export function downloadText(text, filename, type = 'text/plain;charset=utf-8') {

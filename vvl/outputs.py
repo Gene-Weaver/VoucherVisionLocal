@@ -249,6 +249,7 @@ class OutputBatch:
         self._rows: "OrderedDict[str, dict]" = OrderedDict()
         self._dirty = False
         self._last_xlsx = 0.0
+        self._xlsx_error: Exception | None = None
         self.saved = {sub: 0 for sub in SUBDIRS}
         self.errors: list[str] = []
         self.xlsx_path = self.path / "xlsx" / XLSX_NAME
@@ -307,11 +308,19 @@ class OutputBatch:
         """Copy the image that is being processed (when enabled)."""
         if "input_image" not in self.enabled:
             return
+        dest = self.path / "input_image" / f"{stem}{_extension(filename)}"
+        tmp = dest.with_name(f".{dest.name}.{secrets.token_hex(4)}.tmp")
         try:
-            shutil.copyfile(source_path, self.path / "input_image" / f"{stem}{_extension(filename)}")
+            shutil.copyfile(source_path, tmp)
+            os.replace(tmp, dest)
             self._count("input_image")
         except Exception as exc:
             self._fail(f"input image {stem}", exc)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
     def save_collage(self, stem: str, jpeg_bytes: bytes) -> None:
         if "label_collage" not in self.enabled:
@@ -379,6 +388,7 @@ class OutputBatch:
                 with self._lock:
                     self.saved["xlsx"] = len(rows)
                     self._last_xlsx = time.monotonic()
+                self._xlsx_error = None
             except Exception as exc:
                 with self._lock:
                     self._dirty = True
@@ -386,28 +396,48 @@ class OutputBatch:
                 logger.warning("Could not write %s (%s: %s); it is tried again.", self.xlsx_path, type(exc).__name__, exc)
                 self._xlsx_error = exc
 
+    def _cleanup_if_empty(self) -> None:
+        """Remove a brand-new run folder when nothing was saved in it (failed or aborted run)."""
+        if self.existed:
+            return
+        with self._lock:
+            if any(self.saved.values()):
+                return
+        for sub in SUBDIRS:
+            try:
+                (self.path / sub).rmdir()
+            except OSError:
+                pass
+        try:
+            self.path.rmdir()
+        except OSError:
+            pass
+
     def finish(self) -> dict:
         """Last write of the spreadsheet. If results.xlsx cannot be replaced (open in Excel
         on Windows), the records go to a second file instead of being lost."""
-        if "xlsx" not in self.enabled:
-            return self.summary()
-        self._xlsx_error = None
-        self.flush()
-        with self._lock:
-            still_dirty = self._dirty
-            rows = OrderedDict(self._rows)
-        if still_dirty:
-            stamp = datetime.datetime.now().strftime(STAMP_FORMAT)
-            fallback = self.xlsx_path.with_name(f"results_{stamp}.xlsx")
-            try:
-                write_xlsx(fallback, rows)
+        if "xlsx" in self.enabled:
+            with self._xlsx_lock:
+                self._xlsx_error = None
+            self.flush()
+            with self._xlsx_lock:
                 with self._lock:
-                    self._dirty = False
-                    self.saved["xlsx"] = len(rows)
-                self._fail(f"{XLSX_NAME} could not be replaced (is it open in another program?); "
-                           f"the records are in {fallback.name}", self._xlsx_error or OSError("write failed"))
-            except Exception as exc:
-                self._fail("spreadsheet", exc)
+                    still_dirty = self._dirty
+                    rows = OrderedDict(self._rows)
+                last_err = self._xlsx_error
+            if still_dirty:
+                stamp = datetime.datetime.now().strftime(STAMP_FORMAT)
+                fallback = self.xlsx_path.with_name(f"results_{stamp}.xlsx")
+                try:
+                    write_xlsx(fallback, rows)
+                    with self._lock:
+                        self._dirty = False
+                        self.saved["xlsx"] = len(rows)
+                    self._fail(f"{XLSX_NAME} could not be replaced (is it open in another program?); "
+                               f"the records are in {fallback.name}", last_err or OSError("write failed"))
+                except Exception as exc:
+                    self._fail("spreadsheet", exc)
+        self._cleanup_if_empty()
         return self.summary()
 
     def summary(self) -> dict:

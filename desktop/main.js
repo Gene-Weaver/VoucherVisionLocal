@@ -775,6 +775,17 @@ function setupApp() {
   app.whenReady().then(() => {
     // The page needs no camera, microphone, location or notifications.
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    // Manual exports ask where to save instead of silently dropping files into Downloads.
+    session.defaultSession.on('will-download', (_event, item, webContents) => {
+      if (screenshotDir) return;
+      const win = BrowserWindow.fromWebContents(webContents) || mainWindow;
+      const defaultPath = path.join(app.getPath('downloads'), item.getFilename() || 'export');
+      const chosen = win && !win.isDestroyed()
+        ? dialog.showSaveDialogSync(win, { title: 'Save file', defaultPath })
+        : dialog.showSaveDialogSync({ title: 'Save file', defaultPath });
+      if (chosen) item.setSavePath(chosen);
+      else item.cancel();
+    });
     buildMenu();
     launch();
   });

@@ -736,7 +736,7 @@ export async function mount(panel) {
             const saved = await api.put('/v1/settings', { output_types });
             const { warnings: _w, ...settings } = saved || {};
             updateCachedSettings(settings);
-            emit('output-changed');
+            emit('output-changed', { source: 'vvl' });
         } catch (err) {
             toastError(err, 'Could not save output options');
         }
@@ -806,7 +806,9 @@ export async function mount(panel) {
             outputDir.textContent = 'unknown';
         }
     }
-    on('output-changed', loadOutputDir);
+    on('output-changed', (detail) => {
+        if (!detail || detail.source !== 'vvl') loadOutputDir();
+    });
 
     const outputBar = el('div', { class: 'output-bar' },
         el('div', { class: 'output-row' },
@@ -955,8 +957,9 @@ export async function mount(panel) {
     }
 
     function displayJson(data) {
-        return JSON.stringify(data, (key, value) => (key === 'base64image_text_collage' && typeof value === 'string' && value.length > 200
-            ? `<image data, ${value.length.toLocaleString('en-US')} characters, included in Download JSON>` : value), 2);
+        return JSON.stringify(data, (key, value) => ((key === 'base64image_text_collage' || key === 'base64image_input_resized')
+            && typeof value === 'string' && value.length > 200
+            ? `<image data, ${value.length.toLocaleString('en-US')} characters, included in JSON download>` : value), 2);
     }
 
     function zoomImage(src, title) {
@@ -1267,7 +1270,6 @@ export async function mount(panel) {
             if (!localModelsInUse().all.length && !openRouterLimit()) prefs.set('concurrency', Number(slider.value));
             applyConcurrencyLimit();
         });
-        const saveCsv = el('input', { type: 'checkbox', id: `${idPrefix}SaveCsv`, checked: true });
         const bar = el('div', { class: 'progress-bar' });
         const text = el('span', { class: 'progress-text' });
         const stage = el('span', { class: 'progress-stage' });
@@ -1280,9 +1282,8 @@ export async function mount(panel) {
             downloads);
         const results = el('div', { class: 'batch-results' });
         return {
-            slider, saveCsv, bar, text, stage, count, downloads, stop, progress, results,
+            slider, bar, text, stage, count, downloads, stop, progress, results,
             controls: (run) => [
-                el('div', { class: 'form-group' }, el('label', { class: 'check-row', for: saveCsv.id }, saveCsv, 'Auto-save CSV')),
                 el('div', { class: 'batch-controls' },
                     el('div', { class: 'concurrency-selector' }, el('label', { for: slider.id }, 'Parallel:'), slider, value),
                     run),
@@ -1327,7 +1328,6 @@ export async function mount(panel) {
             button('Results JSON', detailed.length > 0, () => downloadBlob(zipOf(ok.filter((r) => hasRecord(r.response)), 'json', (r) => JSON.stringify(r.response.formatted_json, null, 2)), `vvl_${tag}_json_${stamp}.zip`)),
             button('Full JSON', ok.length > 0, () => downloadBlob(zipOf(ok, 'json', (r) => JSON.stringify(r.response, null, 2)), `vvl_${tag}_full_json_${stamp}.zip`)),
             mds.length ? button('Markdown', true, () => downloadBlob(zipOf(mds, 'md', (r) => r.response.formatted_md), `vvl_${tag}_markdown_${stamp}.zip`)) : null);
-        if (ui.saveCsv.checked && detailed.length) detailedCsv();
     }
 
     /**
@@ -1574,6 +1574,7 @@ export async function mount(panel) {
     const urlBatch = batchUi('batchUrl');
     const urlListInput = el('input', { type: 'file', id: 'batchUrlFileInput', accept: '.txt,.csv,text/plain,text/csv' });
     const urlColumn = el('input', { type: 'text', id: 'csvUrlColumn', value: 'url' });
+    const urlColumnGroup = el('div', { class: 'form-group', hidden: true }, el('label', { for: 'csvUrlColumn' }, 'CSV URL column'), urlColumn);
     const urlListPreview = el('div', { class: 'file-list' });
     let urlItems = [];
     let urlListSeq = 0;
@@ -1583,6 +1584,7 @@ export async function mount(panel) {
         urlItems = [];
         clear(urlListPreview);
         const file = urlListInput.files[0];
+        urlColumnGroup.hidden = !(file && file.name.toLowerCase().endsWith('.csv'));
         if (!file) return;
         try {
             const text = await file.text();
@@ -1625,7 +1627,7 @@ export async function mount(panel) {
     const batchUrlPanel = el('div', null,
         el('div', { class: 'form-group' }, el('label', { for: 'batchUrlFileInput' }, 'URL file (.txt or .csv)', infoTip('One URL per line (.txt), or a column of URLs (.csv).')),
             urlListInput, urlListPreview),
-        el('div', { class: 'form-group' }, el('label', { for: 'csvUrlColumn' }, 'CSV URL column'), urlColumn),
+        urlColumnGroup,
         urlBatch.controls(runButton('Run', () => {
             if (!urlItems.length) {
                 toast('Select a URL file first.', 'warning');

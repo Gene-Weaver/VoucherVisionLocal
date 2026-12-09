@@ -126,7 +126,10 @@ export function mountModelsFolder(host, { onSaved = null } = {}) {
             onclick: async () => {
                 try {
                     const picked = await bridge.pickFolder();
-                    if (picked) input.value = picked;
+                    if (picked) {
+                        input.value = picked;
+                        await saveFolder();
+                    }
                 } catch (_) {
                     toast('The folder picker could not be opened.', 'error');
                 }

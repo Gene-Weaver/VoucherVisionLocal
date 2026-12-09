@@ -296,6 +296,28 @@ def test_spreadsheet_that_cannot_be_replaced_goes_to_a_second_file(tmp_path, mon
     assert any("could not be replaced" in e for e in summary["errors"])
 
 
+def test_empty_new_folder_is_removed_on_finish_but_existing_append_is_kept(client, auth):
+    from pathlib import Path
+
+    empty_new = start(client, auth, name="aborted")
+    folder = Path(empty_new["path"])
+    assert folder.is_dir()
+    summary = finish(client, auth, empty_new)
+    assert summary["saved"]["json"] == 0
+    assert not folder.exists()
+
+    existing = start(client, auth, name="keep_me", append=True)
+    assert post_image(client, auth, {"output_batch": existing["id"]}).status_code == 200
+    finish(client, auth, existing)
+    existing_path = Path(existing["path"])
+    assert existing_path.is_dir()
+
+    empty_append = start(client, auth, name="keep_me", append=True)
+    assert empty_append["existed"] is True
+    finish(client, auth, empty_append)
+    assert existing_path.is_dir() and (existing_path / "json" / "MICH_16205594.json").is_file()
+
+
 def test_safe_stem():
     assert outputs.safe_stem("MICH-V-1122841.jpg") == "MICH-V-1122841"
     assert outputs.safe_stem("../../etc/passwd") == "passwd"

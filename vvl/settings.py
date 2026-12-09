@@ -575,4 +575,20 @@ def warnings_for(settings: dict, changed: dict | None = None) -> list[dict]:
                 "code": "MODELS_DIR_MISSING",
                 "message": "The models folder does not exist yet. It is created on first download.",
             })
+    output_dir = settings.get("output_dir")
+    if output_dir and (not changed or "output_dir" in changed):
+        hint = paths.synced_folder_hint(output_dir)
+        if hint:
+            warnings.append({
+                "code": "OUTPUT_DIR_SYNCED",
+                "message": (
+                    f"The results folder is inside a synced folder ({hint}). "
+                    "Syncing while a batch writes can slow down or lock spreadsheets."
+                ),
+            })
+        if changed and "output_dir" in changed and not os.path.isdir(output_dir):
+            warnings.append({
+                "code": "OUTPUT_DIR_MISSING",
+                "message": "The results folder does not exist yet. It is created on the first run.",
+            })
     return warnings

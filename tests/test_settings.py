@@ -114,6 +114,9 @@ def test_synced_folder_warning(client, auth):
     assert any(w["code"] == "MODELS_DIR_SYNCED" for w in body["warnings"])
     body = client.put("/v1/settings", headers=auth, json={"models_dir": "/datac/VVL_models"}).get_json()
     assert not any(w["code"] == "MODELS_DIR_SYNCED" for w in body["warnings"])
+    body = client.put("/v1/settings", headers=auth, json={"output_dir": "/home/u/Dropbox/runs"}).get_json()
+    assert any(w["code"] == "OUTPUT_DIR_SYNCED" for w in body["warnings"])
+    assert any(w["code"] == "OUTPUT_DIR_MISSING" for w in body["warnings"])
 
 
 def test_selection_route(client, auth):

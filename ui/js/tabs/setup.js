@@ -777,6 +777,10 @@ export async function mount(panel) {
         await loaders.engine();
         render();
     });
+    on('output-changed', async () => {
+        await loaders.settings();
+        render();
+    });
     onUpdate((state) => {
         update = state;
         if (data.usage !== undefined) render();
