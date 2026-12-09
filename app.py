@@ -671,17 +671,32 @@ def create_app(*, token: str | None = None, config: dict | None = None) -> Flask
         runtime_obj.detector_gpu.maybe_auto_install()
 
     runtime_obj.detector.on_installed = _detector_installed
+    # Unload any running CUDA worker before replacing its DLLs on Windows/upgrades.
+    runtime_obj.detector_gpu.before_replace = processor.unload_collage
     # The GPU runtime is ready: load the detector again, now on the GPU.
     runtime_obj.detector_gpu.on_installed = processor.reset_collage
+
+    process_jobs = ProcessJobs()
+    outputs_store = outputs.OutputStore()
+    viewer_store = viewer.ViewerStore()
+
+    from vvl.engines.openai_compat import close_shared_client
+
+    runtime_obj.add_shutdown_hook(process_jobs.shutdown, phase="before")
+    runtime_obj.add_shutdown_hook(processor.unload_collage, phase="after")
+    runtime_obj.add_shutdown_hook(outputs_store.flush_all, phase="after")
+    runtime_obj.add_shutdown_hook(viewer_store.shutdown, phase="after")
+    runtime_obj.add_shutdown_hook(close_shared_client, phase="after")
+
     flask_app.extensions["vvl"] = {
         "processor": processor,
         # Images sent with async=1: run in the background, collected later (vvl/process_jobs.py).
-        "process_jobs": ProcessJobs(),
+        "process_jobs": process_jobs,
         "provider_state": ProviderState(),
         # The results folders of this run of the app (vvl/outputs.py).
-        "outputs": outputs.OutputStore(),
+        "outputs": outputs_store,
         # JSON results viewer & independent-process image decoder (vvl/viewer.py).
-        "viewer": viewer.ViewerStore(),
+        "viewer": viewer_store,
         # Phase 2: jobs, local model store, engine installer and supervisor.
         "runtime": runtime_obj,
     }

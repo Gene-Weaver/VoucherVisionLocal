@@ -105,7 +105,7 @@ def main(argv=None) -> int:
     p_serve = sub.add_parser("serve", help="Run the backend and UI server (127.0.0.1 only by default).")
     p_serve.add_argument("--port", type=int, default=None, help="Listen port (default $VVL_PORT or 8642).")
     p_serve.add_argument("--host", default=None, help="Bind address (default 127.0.0.1).")
-    p_serve.add_argument("--threads", type=int, default=16, help="Worker threads (default 16).")
+    p_serve.add_argument("--threads", type=int, default=32, help="Worker threads (default 32).")
     p_serve.set_defaults(func=_cmd_serve)
 
     p_doctor = sub.add_parser("doctor", help="Print a short readiness report.")

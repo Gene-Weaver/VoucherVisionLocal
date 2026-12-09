@@ -153,7 +153,37 @@ def _prepare_detector(runtime, processor) -> None:
         logger.exception("Could not prepare the label detector.")
 
 
-def serve(*, host: str | None = None, port: int | None = None, threads: int = 16) -> int:
+def _cleanup_stale_temp(max_age_seconds: float = 3600.0) -> None:
+    """Prune stale per-request temp folders and expired two-pass stage files at startup."""
+    import shutil
+    from vvl import stages
+
+    try:
+        stages.prune(force=True)
+    except Exception:  # noqa: BLE001
+        logger.debug("Startup stage prune failed.", exc_info=True)
+    tmp_root = paths.temp_dir()
+    if not tmp_root.is_dir():
+        return
+    cutoff = time.time() - max_age_seconds
+    try:
+        for entry in tmp_root.iterdir():
+            if not entry.name.startswith("vvl-"):
+                continue
+            try:
+                if entry.stat().st_mtime > cutoff:
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
+def serve(*, host: str | None = None, port: int | None = None, threads: int = 32) -> int:
     host_explicit = host is not None
     host = host or DEFAULT_HOST
     if port is None:
@@ -176,6 +206,10 @@ def serve(*, host: str | None = None, port: int | None = None, threads: int = 16
         logger.warning("Listening on %s: other computers on the network may reach this server.", host)
 
     runtime = application.extensions["vvl"]["runtime"]
+    try:
+        _cleanup_stale_temp()
+    except Exception:  # noqa: BLE001
+        logger.debug("Startup temp cleanup failed.", exc_info=True)
     try:
         runtime.startup()
     except Exception:  # noqa: BLE001 - never block the UI over the reaper

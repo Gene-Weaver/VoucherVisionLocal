@@ -52,8 +52,9 @@ else if (app.isPackaged) app.setPath('userData', path.join(runtime.dataHome(), '
 const PACKAGED = app.isPackaged;
 
 let mainWindow = null;
-let backend = null; // {child, port, token, output: string[], exited: boolean}
+let backend = null; // {child, port, token, output: string[], exited: boolean, ready: boolean}
 let appOrigin = null;
+let launching = false;
 let quitState = 'running'; // running | stopping | done
 let quitConfirmed = false; // the user agreed to quit while a download or install is running
 let askingToQuit = false;
@@ -163,7 +164,7 @@ function spawnBackend(uv, port, token) {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const proc = { child, port, token, output: [], exited: false, spawnError: null };
+  const proc = { child, port, token, output: [], exited: false, ready: false, spawnError: null };
   const collect = (chunk) => {
     for (const line of String(chunk).split(/\r?\n/)) {
       if (line.trim()) proc.output.push(line);
@@ -178,6 +179,15 @@ function spawnBackend(uv, port, token) {
   });
   child.on('exit', () => {
     proc.exited = true;
+    if (proc.ready && backend === proc && quitState === 'running' && mainWindow && !mainWindow.isDestroyed() && !screenshotDir) {
+      backend = null;
+      const err = new StartError(
+        'The background server stopped unexpectedly',
+        'VoucherVisionLocal lost connection to its background server.',
+        outputTail(proc),
+      );
+      mainWindow.loadURL(errorPageUrl(err)).catch(() => {});
+    }
   });
   return proc;
 }
@@ -247,26 +257,45 @@ async function runningJobs() {
   return jobs.filter((j) => j && ['queued', 'running', 'verifying'].includes(j.state));
 }
 
+/** True when image processing jobs are queued or running on the backend. */
+async function hasActiveBatch() {
+  const target = apiTarget();
+  if (!target) return false;
+  const res = await httpRequest({ port: target.port, pathName: '/v1/process/capacity', token: target.token, timeoutMs: 2500 });
+  if (!res.ok || res.status !== 200 || !res.json || !res.json.jobs) return false;
+  const jobs = res.json.jobs;
+  return (Number(jobs.queued) || 0) + (Number(jobs.running) || 0) > 0;
+}
+
 /** True when it is fine to quit: nothing is running, or the user chose to quit anyway. */
 async function confirmQuit({ always = false } = {}) {
   if (!always && (quitConfirmed || screenshotDir)) return true;
-  const jobs = await runningJobs();
-  if (!jobs.length) return true;
-  const download = jobs.find((j) => j.kind === 'model_download' || j.kind === 'detector_download');
-  const job = download || jobs[0];
-  const percent = job.bytes_total > 0 ? Math.floor((job.bytes_done / job.bytes_total) * 100) : 0;
-  const name = String(job.label || (download ? 'A model' : 'The engine'));
-  const options = download
-    ? {
-      message: 'A download is still running',
-      detail: `${name} is ${percent}% downloaded. If you quit now, the download stops. It continues from where it stopped the next time you start it.`,
-      buttons: ['Keep Downloading', 'Quit'],
-    }
-    : {
-      message: 'The engine is still being installed',
-      detail: 'If you quit now, the install stops and has to be started again.',
-      buttons: ['Keep Installing', 'Quit'],
+  const [jobs, batchActive] = await Promise.all([runningJobs(), hasActiveBatch()]);
+  if (!jobs.length && !batchActive) return true;
+  let options;
+  if (batchActive) {
+    options = {
+      message: 'A batch is still running',
+      detail: 'If you quit now, the batch stops. Images already finished are saved in your results folder.',
+      buttons: ['Keep Working', 'Quit'],
     };
+  } else {
+    const download = jobs.find((j) => ['model_download', 'detector_download', 'detector_gpu_download'].includes(j.kind));
+    const job = download || jobs[0];
+    const percent = job.bytes_total > 0 ? Math.floor((job.bytes_done / job.bytes_total) * 100) : 0;
+    const name = String(job.label || (download ? 'A model' : 'The engine'));
+    options = download
+      ? {
+        message: 'A download is still running',
+        detail: `${name} is ${percent}% downloaded. If you quit now, the download stops. It continues from where it stopped the next time you start it.`,
+        buttons: ['Keep Downloading', 'Quit'],
+      }
+      : {
+        message: 'The engine is still being installed',
+        detail: 'If you quit now, the install stops and has to be started again.',
+        buttons: ['Keep Installing', 'Quit'],
+      };
+  }
   const box = { type: 'question', title: `Quit ${APP_NAME}?`, defaultId: 0, cancelId: 0, noLink: true, ...options };
   const result = mainWindow && !mainWindow.isDestroyed()
     ? await dialog.showMessageBox(mainWindow, box)
@@ -306,7 +335,11 @@ async function startBackend() {
     const deadline = Date.now() + START_TIMEOUT_MS;
     let outcome = 'timeout';
     while (Date.now() < deadline) {
-      if (quitState !== 'running') return null;
+      if (quitState !== 'running') {
+        await killTree(proc);
+        if (backend === proc) backend = null;
+        return null;
+      }
       if (proc.exited) {
         outcome = 'exited';
         break;
@@ -324,7 +357,10 @@ async function startBackend() {
       }
       await sleep(300);
     }
-    if (outcome === 'ready') return { port, token };
+    if (outcome === 'ready') {
+      proc.ready = true;
+      return { port, token };
+    }
     lastDetail = outputTail(proc);
     await killTree(proc);
     backend = null;
@@ -387,7 +423,7 @@ function startUpdaterOnce() {
 async function confirmRestartForUpdate(batchRunning) {
   const jobs = await runningJobs();
   if (!batchRunning && !jobs.length) return true;
-  const download = jobs.find((j) => j.kind === 'model_download' || j.kind === 'detector_download');
+  const download = jobs.find((j) => ['model_download', 'detector_download', 'detector_gpu_download'].includes(j.kind));
   let message;
   let detail;
   if (batchRunning) {
@@ -510,6 +546,8 @@ function createWindow() {
 }
 
 async function launch() {
+  if (launching) return;
+  launching = true;
   if (!mainWindow) mainWindow = createWindow();
   const win = mainWindow;
   try {
@@ -548,6 +586,8 @@ async function launch() {
       exitCode = 1;
       app.quit();
     }
+  } finally {
+    launching = false;
   }
 }
 

@@ -237,6 +237,7 @@ class GpuRuntimeStore:
         self._report = report
         self.base_url = base_url          # tests: serve the wheels from here instead of their URLs
         self.on_installed = on_installed
+        self.before_replace: Callable[[], None] | None = None
         self._submit_lock = threading.Lock()
 
     def lock(self) -> dict:
@@ -365,6 +366,11 @@ class GpuRuntimeStore:
             _uv_install(uv, staging, [wheel_dir / w["filename"] for w in wheels], root / "uv-cache", job)
             marker = _marker_for(lock, platform)
             (staging / MARKER).write_text(json.dumps(marker, indent=1) + "\n", encoding="utf-8")
+            if self.before_replace is not None:
+                try:
+                    self.before_replace()
+                except Exception:  # noqa: BLE001
+                    logger.debug("Pre-replace detector unload failed.", exc_info=True)
             shutil.rmtree(final, ignore_errors=True)
             os.replace(staging, final)
             if not is_installed(lock, platform):

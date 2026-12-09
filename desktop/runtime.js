@@ -131,7 +131,13 @@ function sync(resourcesPath, onProgress = () => {}) {
     const output = [];
     let child;
     try {
-      child = spawn(l.uv, args, { cwd: l.projectDir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(l.uv, args, {
+        cwd: l.projectDir,
+        env,
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
     } catch (err) {
       reject({ message: `The bundled uv could not be started: ${err.message}`, detail: '' });
       return;
@@ -198,7 +204,17 @@ function backendCommand(resourcesPath, port, extraEnv) {
 
 /** Stop a running setup (the app is quitting). The next start begins it again. */
 function cancel() {
-  if (current && !current.killed) current.kill();
+  const proc = current;
+  if (!proc || proc.killed) return;
+  if (process.platform !== 'win32' && proc.pid) {
+    try {
+      process.kill(-proc.pid, 'SIGTERM');
+      return;
+    } catch (_) { /* fall back to direct kill */ }
+  }
+  try {
+    proc.kill();
+  } catch (_) { /* already exited */ }
 }
 
 module.exports = { dataHome, layout, needsSync, sync, cancel, backendCommand };

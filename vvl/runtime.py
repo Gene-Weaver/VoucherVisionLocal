@@ -85,7 +85,10 @@ class Runtime:
         # and runs one or more llama-server engines behind it.
         self.supervisor = EnginePool(self)
         self._shutdown_lock = threading.Lock()
+        self._shutdown_done = threading.Event()
         self._shut_down = False
+        self._before_shutdown: list[Callable[[], None]] = []
+        self._after_shutdown: list[Callable[[], None]] = []
 
     # -- live configuration ------------------------------------------------
 
@@ -133,20 +136,62 @@ class Runtime:
         self.supervisor.reap_stale()
         self.supervisor.start_background()
 
+    def add_shutdown_hook(self, fn: Callable[[], None], *, phase: str = "after") -> None:
+        """Register a best-effort cleanup callback run during `shutdown()`."""
+        with self._shutdown_lock:
+            if phase == "before":
+                self._before_shutdown.append(fn)
+            else:
+                self._after_shutdown.append(fn)
+
     def shutdown(self, timeout: float = 15.0) -> None:
-        """Stop the engine and the jobs. Safe to call more than once."""
+        """Stop the engine, jobs, and app subsystems. Safe to call more than once;
+        concurrent callers wait until the in-progress shutdown finishes."""
         with self._shutdown_lock:
             if self._shut_down:
-                return
-            self._shut_down = True
+                already = True
+            else:
+                already = False
+                self._shut_down = True
+                before = list(self._before_shutdown)
+                after = list(self._after_shutdown)
+        if already:
+            self._shutdown_done.wait(timeout=max(1.0, float(timeout)))
+            return
         try:
-            self.supervisor.shutdown(timeout=timeout)
-        except Exception:  # noqa: BLE001
-            logger.exception("Engine shutdown failed.")
-        try:
-            self.jobs.cancel_all(timeout=5.0)
-        except Exception:  # noqa: BLE001
-            logger.exception("Job shutdown failed.")
+            for fn in before:
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    logger.exception("Pre-shutdown cleanup hook failed.")
+
+            # Run engine stop and job cancellation concurrently within the shared timeout budget.
+            def _stop_engine():
+                try:
+                    self.supervisor.shutdown(timeout=timeout)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Engine shutdown failed.")
+
+            def _stop_jobs():
+                try:
+                    self.jobs.cancel_all(timeout=min(5.0, max(1.0, float(timeout))))
+                except Exception:  # noqa: BLE001
+                    logger.exception("Job shutdown failed.")
+
+            t_engine = threading.Thread(target=_stop_engine, name="vvl-stop-engine", daemon=True)
+            t_jobs = threading.Thread(target=_stop_jobs, name="vvl-stop-jobs", daemon=True)
+            t_engine.start()
+            t_jobs.start()
+            t_engine.join(timeout=max(1.0, float(timeout)) + 1.0)
+            t_jobs.join(timeout=min(5.0, max(1.0, float(timeout))) + 1.0)
+
+            for fn in after:
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    logger.exception("Post-shutdown cleanup hook failed.")
+        finally:
+            self._shutdown_done.set()
 
 
 _live: list[Runtime] = []

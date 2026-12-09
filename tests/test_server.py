@@ -114,3 +114,65 @@ def test_vvgo_base_url_from_registry():
 @pytest.mark.parametrize("host,expected", [("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("::1", "[::1]")])
 def test_url_host(host, expected):
     assert server._url_host(host) == expected
+
+
+def test_runtime_shutdown_waits_for_concurrent_caller_and_runs_hooks(vvl_env):
+    from vvl.runtime import Runtime
+
+    rt = Runtime()
+    started = threading.Event()
+    release = threading.Event()
+    order = []
+
+    def slow_supervisor_shutdown(timeout=15.0):
+        order.append("supervisor_start")
+        started.set()
+        release.wait(5.0)
+        order.append("supervisor_done")
+
+    rt.supervisor.shutdown = slow_supervisor_shutdown
+    rt.add_shutdown_hook(lambda: order.append("before"), phase="before")
+    rt.add_shutdown_hook(lambda: order.append("after"), phase="after")
+
+    t1 = threading.Thread(target=rt.shutdown, kwargs={"timeout": 5.0})
+    t1.start()
+    assert started.wait(2.0)
+
+    second_done = threading.Event()
+    t2 = threading.Thread(target=lambda: (rt.shutdown(timeout=5.0), second_done.set()))
+    t2.start()
+    time.sleep(0.1)
+    # The second caller must wait for the first shutdown to complete instead of returning early.
+    assert not second_done.is_set()
+
+    release.set()
+    t1.join(5.0)
+    t2.join(5.0)
+    assert second_done.is_set()
+    assert order[0] == "before"
+    assert order[-1] == "after"
+    assert "supervisor_done" in order
+
+
+def test_cleanup_stale_temp_removes_old_vvl_dirs_only(vvl_env):
+    import os
+    from vvl import paths
+
+    tmp = paths.ensure_dir(paths.temp_dir())
+    stale = tmp / "vvl-old-req"
+    stale.mkdir()
+    (stale / "image.jpg").write_bytes(b"abc")
+    old_mtime = time.time() - 7200
+    os.utime(stale, (old_mtime, old_mtime))
+
+    fresh = tmp / "vvl-fresh-req"
+    fresh.mkdir()
+    unrelated = tmp / "keep-me"
+    unrelated.mkdir()
+    os.utime(unrelated, (old_mtime, old_mtime))
+
+    server._cleanup_stale_temp(max_age_seconds=3600.0)
+
+    assert not stale.exists()
+    assert fresh.exists()
+    assert unrelated.exists()

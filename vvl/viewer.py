@@ -13,6 +13,7 @@ import binascii
 import concurrent.futures
 import json
 import logging
+import multiprocessing
 import os
 import re
 import secrets
@@ -305,7 +306,10 @@ class ViewerStore:
             if self._pool is not None:
                 return self._pool
             try:
-                self._pool = concurrent.futures.ProcessPoolExecutor(max_workers=self._max_workers)
+                self._pool = concurrent.futures.ProcessPoolExecutor(
+                    max_workers=self._max_workers,
+                    mp_context=multiprocessing.get_context("spawn"),
+                )
                 self._pool_kind = "process"
             except Exception as exc:
                 logger.warning("ProcessPoolExecutor unavailable (%s); falling back to threads.", exc)
