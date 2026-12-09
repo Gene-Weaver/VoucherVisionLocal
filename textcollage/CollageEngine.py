@@ -7,6 +7,7 @@ Core ML on macOS, onnxruntime elsewhere). The collage itself is TextCollage's.
 import base64
 import json
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -64,11 +65,17 @@ class CollageEngine:
         self.detector = detector
         self.inference_lock = threading.Lock()
 
-    def get_bounding_boxes(self, image_path):
+    def get_bounding_boxes(self, image_path, timing=None):
         original_image = imread(image_path)
         if original_image is None: raise ValueError(f"Image not found at {image_path}")
+        # One image at a time in the detector; everything else in run() may overlap.
+        asked = time.perf_counter()
         with self.inference_lock:
+            started = time.perf_counter()
             detections = self.detector.detect(original_image)
+            if timing is not None:
+                timing["waited"] = started - asked                      # for the detector to be free
+                timing["detector"] = time.perf_counter() - started      # inside the detector
         final_boxes = {name: [] for name in self.all_possible_classes}
         for det in detections:
             key = _class_key(det.cls)
@@ -165,8 +172,10 @@ class CollageEngine:
             if shortest > 768: step2 = 768 / shortest; scale *= step2; image = cv2.resize(image, (int(w * step2), int(h * step2)))
         return image, scale
 
-    def run(self, image_path):
-        original_image, raw_boxes = self.get_bounding_boxes(image_path)
+    def run(self, image_path, timing=None):
+        """Safe to call from several threads. `timing` (a dict) receives the seconds spent
+        waiting for the detector ("waited") and inside it ("detector")."""
+        original_image, raw_boxes = self.get_bounding_boxes(image_path, timing)
         merged_boxes = {c: self.merge_overlapping_boxes(b) for c, b in raw_boxes.items() if b}
         
         normal_boxes, long_boxes = self.partition_by_aspect_ratio(merged_boxes) if self.hide_long_objects else (merged_boxes, {n: [] for n in self.all_possible_classes})

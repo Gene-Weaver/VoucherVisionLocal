@@ -14,12 +14,14 @@ energy estimate) is null; `engine_notice` is added at the end.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import logging
 import os
 import shutil
 import tempfile
 import threading
+import time
 import traceback
 import types
 from collections import OrderedDict
@@ -27,6 +29,7 @@ from collections import OrderedDict
 from werkzeug.utils import secure_filename
 
 from vvl import label_detector, paths, stages
+from vvl.collage_auto import CollageGate
 from vvl.engines.base import (
     DEFAULT_THINKING_LEVEL,
     EngineError,
@@ -44,12 +47,15 @@ logger = logging.getLogger(__name__)
 
 COLLAGE_CLASSES = ["barcode", "label", "map"]  # classes rendered into the collage
 COLLAGE_RESIZE_METHOD = "gemini"                # no resizing; original resolution
+# Images in the server at one time (being read, waiting for a model, or with a model).
+# Above the largest batch window: 32 OpenRouter requests plus the collages built ahead.
+MAX_CONCURRENT_REQUESTS = 96
 
 
 class RequestThrottler:
     """Bounds concurrent processing; a full server answers 429 instead of queuing."""
 
-    def __init__(self, max_concurrent=32):
+    def __init__(self, max_concurrent=MAX_CONCURRENT_REQUESTS):
         self.semaphore = threading.Semaphore(max_concurrent)
         self.active_count = 0
         self.lock = threading.Lock()
@@ -70,6 +76,37 @@ class RequestThrottler:
     def get_active_count(self):
         with self.lock:
             return self.active_count
+
+
+class ModelStageGate:
+    """At most `limit` images of one batch are with the models (OCR, parsing) at a time.
+
+    A batch sends more images than that, so their collages are built ahead; this is
+    where the extra ones wait. Each model has its own limit as well (OpenRouter's
+    limiter, the local engine's slots); this one is the batch's "Parallel" setting.
+    """
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._active: dict[str, int] = {}
+
+    @contextlib.contextmanager
+    def slot(self, key: str, limit: int):
+        limit = max(1, int(limit))
+        with self._cond:
+            while self._active.get(key, 0) >= limit:
+                self._cond.wait()
+            self._active[key] = self._active.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                left = self._active.get(key, 1) - 1
+                if left > 0:
+                    self._active[key] = left
+                else:
+                    self._active.pop(key, None)
+                self._cond.notify_all()
 
 
 def _add_tokens(*values) -> float:
@@ -114,9 +151,11 @@ class VoucherVisionProcessor:
     ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "heif", "pdf"}
     MAX_CONTENT_LENGTH = 50 * 1024 * 1024  # 50 MB, room for multi-page PDFs
 
-    def __init__(self, max_concurrent=32, detector_factory=None, elevation_lookup=None):
+    def __init__(self, max_concurrent=MAX_CONCURRENT_REQUESTS, detector_factory=None, elevation_lookup=None):
         self.throttler = RequestThrottler(max_concurrent)
-        self.collage_engine_lock = threading.Lock()
+        # How many collages are built at once: worked out from this computer (vvl/collage_auto.py).
+        self.collage_gate = CollageGate()
+        self.model_gate = ModelStageGate()
         self._collage_init_lock = threading.Lock()
         self._collage_engine = None
         self._collage_error = None
@@ -244,14 +283,20 @@ class VoucherVisionProcessor:
         from textcollage.CollageEngine import whole_image
 
         engine = None if use_original else self.collage_engine
-        if engine is None:
-            return whole_image(image_path), False
-        with self.collage_engine_lock:
+        with self.collage_gate.slot():
+            if engine is None:
+                return whole_image(image_path), False
+            started = time.perf_counter()
+            timing = {}
             try:
-                return engine.run(image_path), True
+                result = engine.run(image_path, timing=timing)
             except Exception as e:
                 logger.warning("TextCollage could not build a collage (%s); using the whole image.", e)
                 return whole_image(image_path), False
+            # The time waiting for the detector is not this image's work: leave it out.
+            self.collage_gate.record(time.perf_counter() - started - timing.get("waited", 0.0),
+                                     timing.get("detector", 0.0))
+            return result, True
 
     # ------------------------------------------------------------- images --
 
@@ -272,12 +317,17 @@ class VoucherVisionProcessor:
                               elevation_enabled=True,
                               stage=None,
                               stage_token=None,
-                              output=None):
+                              output=None,
+                              model_parallel=None):
         """Process one image. Returns (result_dict, status_code).
 
         `output` (a vvl.outputs.OutputBatch) saves the input image, the label
         collage, the result JSON, the OCR text and the spreadsheet row into that
         run's results folder. A failure to save never fails the request.
+
+        `model_parallel` is the batch's limit on images that are with the models at
+        one time (counted per results folder). The label collage is built before
+        that wait, so a batch that sends a few images more has them ready.
 
         `stage` splits the work for two-pass batches (see vvl/stages.py):
         "ocr" stops after OCR, saves the result and returns a `stage_token`;
@@ -288,6 +338,12 @@ class VoucherVisionProcessor:
             return _error_payload("SERVER_BUSY", "Server is at maximum capacity. Please try again later."), 429
 
         temp_dir = None
+        model_stage = contextlib.ExitStack()
+
+        def enter_model_stage():
+            if model_parallel:
+                model_stage.enter_context(self.model_gate.slot(output.id if output is not None else "", model_parallel))
+
         try:
             if notebook_mode:
                 ocr_only = True
@@ -301,6 +357,7 @@ class VoucherVisionProcessor:
                     resumed = stages.load(stage_token)
                 except stages.StageNotFound as exc:
                     return _error_payload("STAGE_NOT_FOUND", str(exc)), 404
+                enter_model_stage()
                 ocr_only = False
                 original_filename = resumed["filename"]
                 url_source = resumed.get("url_source") or ""
@@ -364,6 +421,7 @@ class VoucherVisionProcessor:
                     elif ocr_only:
                         ocr_prompt_option = "verbatim_with_annotations"
 
+                enter_model_stage()
                 ocr_info, ocr, _ocr_tokens_total = self.perform_ocr(
                     collage_temp_path, ocr_engines, ocr_prompt_option, ocr_thinking_level=ocr_thinking_level)
 
@@ -524,6 +582,7 @@ class VoucherVisionProcessor:
                 "The request could not be completed. Quote the request id when reporting this.",
             ), 500
         finally:
+            model_stage.close()
             if temp_dir:
                 shutil.rmtree(temp_dir, ignore_errors=True)
             self.throttler.release()

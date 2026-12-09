@@ -148,9 +148,9 @@ def test_limiter_never_runs_more_than_the_limit(limit):
 
 
 def test_limit_is_clamped_to_one_through_four():
-    assert openrouter.settings_block({"openrouter": {"concurrency": 99}})["concurrency"] == 4
+    assert openrouter.settings_block({"openrouter": {"concurrency": 99}})["concurrency"] == 32
     assert openrouter.settings_block({"openrouter": {"concurrency": 0}})["concurrency"] == 1
-    assert openrouter.settings_block({})["concurrency"] == 4
+    assert openrouter.settings_block({})["concurrency"] == 32
     assert openrouter.concurrency_for(["local:x", "api:openrouter:a/b"], {"openrouter": {"concurrency": 2}}) == 2
     assert openrouter.concurrency_for(["local:x", "demo:mock"], {}) is None
 
@@ -327,11 +327,11 @@ def test_catalog_route_and_adding_models(or_app, auth, fake_server):
     client = or_app.test_client()
     body = client.get("/v1/openrouter/catalog", headers=auth).get_json()
     assert [m["id"] for m in body["models"]] == ["anthropic/claude-test", "mistralai/text-only", "qwen/qwen-vl:free"]
-    assert body["added"] == [] and body["configured"] is False and body["concurrency"] == 4
+    assert body["added"] == [] and body["configured"] is False and body["concurrency"] == 32
     assert body["private_only"] is False
     assert [m["private"] for m in body["models"]] == [True, False, False]
     assert body["models"][0]["private_providers"] == ["Amazon Bedrock", "Google"]
-    assert body["owners"][0]["id"] in ("anthropic", "mistralai", "qwen") and body["concurrency_range"] == [1, 4]
+    assert body["owners"][0]["id"] in ("anthropic", "mistralai", "qwen") and body["concurrency_range"] == [1, 32]
     assert all("authorization" not in r["headers"] for r in fake_server.requests)   # the lists are public
 
     bad = client.put("/v1/openrouter/models", headers=auth, json={"add": ["nobody/nothing"]})
@@ -359,9 +359,10 @@ def test_catalog_route_and_adding_models(or_app, auth, fake_server):
     assert after["selection"] == {"ocr": ["api:openrouter:anthropic/claude-test"], "parse": "demo:mock"}
 
 
-def test_concurrency_setting_is_one_to_four(or_app, auth):
+def test_concurrency_setting_is_one_to_thirty_two(or_app, auth):
     client = or_app.test_client()
-    assert client.put("/v1/settings", headers=auth, json={"openrouter": {"concurrency": 5}}).status_code == 400
+    assert client.put("/v1/settings", headers=auth, json={"openrouter": {"concurrency": 33}}).status_code == 400
+    assert client.put("/v1/settings", headers=auth, json={"openrouter": {"concurrency": 32}}).status_code == 200
     saved = client.put("/v1/settings", headers=auth, json={"openrouter": {"concurrency": 2}})
     assert saved.status_code == 200
     assert client.get("/v1/openrouter/catalog", headers=auth).get_json()["concurrency"] == 2

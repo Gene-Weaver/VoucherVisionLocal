@@ -14,7 +14,7 @@ Thinking level (low, medium, high) is sent as OpenRouter's unified
 `reasoning: {effort}` for models that list `reasoning`; the reasoning text is
 not returned. With `openrouter.private_only` on, every request carries
 `provider: {"zdr": true}` (only providers that keep no copy). Requests wait for a free slot in vvl.openrouter.limiter, so at
-most `openrouter.concurrency` (1 to 4) run at a time. HTTP 429 and 5xx are
+most `openrouter.concurrency` (1 to 32) run at a time. HTTP 429 and 5xx are
 retried with backoff, honoring Retry-After.
 
 Cost is tokens x the catalog price, the same way VoucherVisionGO reports it.

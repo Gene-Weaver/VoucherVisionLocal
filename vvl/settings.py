@@ -58,7 +58,7 @@ NESTED_KEYS = {
 # OpenRouter (vvl/openrouter.py): the models added from the gallery, and how many
 # requests run at once.
 OPENROUTER_CONCURRENCY_MIN = 1
-OPENROUTER_CONCURRENCY_MAX = 4
+OPENROUTER_CONCURRENCY_MAX = 32
 OPENROUTER_MAX_MODELS = 200
 _OPENROUTER_SLUG = re.compile(r"^[A-Za-z0-9~][A-Za-z0-9._:/@+~-]{0,199}$")
 
@@ -94,7 +94,7 @@ DEFAULTS: dict[str, Any] = {
         "parse": {"reasoning": "off", "strength": "high", "output_length": "standard"},
         "context": {},
     },
-    "openrouter": {"models": [], "concurrency": 4, "private_only": False},
+    "openrouter": {"models": [], "concurrency": 32, "private_only": False},
     # usage: how this computer runs models (openrouter | local | both); None until chosen.
     "setup": {"usage": None},
 }

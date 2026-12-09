@@ -1,7 +1,7 @@
 // VVL tab: choose models, enrichment and a prompt, process images, view results.
 // Modeled on the VoucherVisionGO page; model lists come from GET /v1/models.
 
-import { api, describeError, inlineError, toast, toastError } from '../api.js';
+import { api, ApiError, describeError, inlineError, toast, toastError } from '../api.js';
 import {
     el, icon, infoTip, clear, replace, stateBox, prefs, openModal, copyText, downloadBlob, downloadText,
     base64ToBlob, externalLink, fmtClock,
@@ -19,6 +19,8 @@ import {
 // A local model can take minutes (the first request also loads it), and a PDF
 // has many pages, so processing requests are never cut off by a timer here.
 const NO_TIMEOUT = 0;
+const BATCH_PARALLEL_MAX = 32;   // the most model calls a batch asks for at once
+const BATCH_UPLOADS = 4;         // images handed to the server at the same time
 const ENGINE_POLL_MS = 1000;
 const HISTORY_LIMIT = 50;
 const MAX_OCR_ENGINES = 4;
@@ -190,13 +192,13 @@ export async function mount(panel) {
             : null);
     }
 
-    /** How many requests OpenRouter runs at once (1 to 4), when a chosen model is on OpenRouter; else null. */
+    /** How many requests OpenRouter runs at once (1 to 32), when a chosen model is on OpenRouter; else null. */
     function openRouterLimit() {
         const ids = [...selection.ocr, ...(needsParse() && selection.parse ? [selection.parse] : [])];
         if (!ids.some((id) => typeof id === 'string' && id.startsWith('api:openrouter:'))) return null;
         const provider = apiProviders.find((x) => x.id === 'openrouter');
         const n = provider && Number(provider.concurrency);
-        return Number.isInteger(n) && n > 0 ? n : 4;
+        return Number.isInteger(n) && n > 0 ? n : 32;
     }
 
     /** Batch runs should not start more requests at once than the local engine has slots, or than OpenRouter is set to run. */
@@ -213,14 +215,14 @@ export async function mount(panel) {
                 item.slider.value = String(Math.max(1, Math.min(Number(item.slider.max), cap)));
                 item.value.textContent = item.slider.value;
             } else if (!limited && !item.touched) {
-                item.slider.value = String(Math.min(8, prefs.get('concurrency', 4)));
+                item.slider.value = String(Math.min(BATCH_PARALLEL_MAX, prefs.get('concurrency', 4)));
                 item.value.textContent = item.slider.value;
             }
             const over = limited && Number(item.slider.value) > cap;
             item.note.hidden = !limited;
             if (limited) {
                 const who = hosted && cap === hosted ? `OpenRouter limit: ${cap}` : `Engine limit: ${cap}`;
-                replace(item.note, who, infoTip(over ? 'Extra requests wait automatically.' : 'Maximum concurrent requests for the current model.'));
+                replace(item.note, who, infoTip(over ? 'Extra requests wait automatically.' : 'Maximum concurrent requests for the current model. Label collages are built ahead automatically, as fast as this computer allows.'));
             } else {
                 clear(item.note);
             }
@@ -1252,7 +1254,7 @@ export async function mount(panel) {
 
     // ---- batches (URL list and folder share one runner)
     function batchUi(idPrefix) {
-        const slider = el('input', { type: 'range', id: `${idPrefix}Concurrency`, min: '1', max: '8', value: String(Math.min(8, prefs.get('concurrency', 4))) });
+        const slider = el('input', { type: 'range', id: `${idPrefix}Concurrency`, min: '1', max: String(BATCH_PARALLEL_MAX), value: String(Math.min(BATCH_PARALLEL_MAX, prefs.get('concurrency', 4))) });
         const value = el('span', { class: 'concurrency-value' }, slider.value);
         const note = el('p', { class: 'help-text concurrency-note', id: `${idPrefix}ConcurrencyNote`, hidden: true });
         slider.setAttribute('aria-describedby', note.id);
@@ -1345,6 +1347,8 @@ export async function mount(panel) {
         }
         fields.push(['output_batch', batch.id]);
         const concurrency = Number(ui.slider.value) || 1;
+        // The server lets this many images be with the models at once; the rest wait with their collage built.
+        fields.push(['parallel', String(concurrency)]);
         // Two passes when the engine says so (models that cannot be loaded together,
         // or the Engine setting), and only when there is a parsing step with a local model.
         const plan = localModelsInUse().all.length && needsParse() ? await loadEngineInfo() : null;
@@ -1414,38 +1418,125 @@ export async function mount(panel) {
             success: false, error: describeError(err),
         });
 
-        /** Run `task(i)` for every index in `todo`, `concurrency` at a time. */
-        async function pass(todo, task) {
+        const sendOptions = { timeoutMs: NO_TIMEOUT, signal: controller.signal };
+        const fail = (i, err) => {
+            if (!controller.signal.aborted) record(i, failed(i, err));
+        };
+
+        /**
+         * Run every index in `todo` as a background job on the server. `send(i)` posts the
+         * image with async=1 and resolves with {job}; `onDone(i, body)` gets its result.
+         *
+         * The window keeps only a few requests open at a time, so the images are not held
+         * as open requests: each is handed over, and the results are collected as they
+         * finish. `concurrency` model calls run at once; `lookahead` more images are kept
+         * going so their label collages are ready when a model call ends.
+         */
+        async function pass(todo, send, onDone) {
+            let lookahead = 2;
+            try {
+                const capacity = await api.get('/v1/process/capacity', { timeoutMs: 15000 });
+                if (capacity && Number.isInteger(capacity.lookahead) && capacity.lookahead > 0) lookahead = capacity.lookahead;
+            } catch (_) {
+                // keep the default
+            }
+            const windowSize = concurrency + lookahead;
+            const jobs = new Map();     // job id -> index in items
             let cursor = 0;
-            async function worker() {
-                while (cursor < todo.length && !controller.signal.aborted) {
+            let sending = 0;
+            let wake = null;
+            const settle = (i, entry) => {
+                const body = entry && entry.body;
+                const ok = entry && entry.status >= 200 && entry.status < 300 && body && typeof body === 'object';
+                if (!ok) {
+                    const b = body && typeof body === 'object' ? body : {};
+                    fail(i, new ApiError({ status: (entry && entry.status) || 0, code: b.error_code || null, error: b.error || null,
+                        message: b.message || null, details: b.details || null, requestId: b.request_id || null }));
+                    return;
+                }
+                try {
+                    onDone(i, body);
+                } catch (err) {
+                    fail(i, err);
+                }
+            };
+            const sendMore = () => {
+                while (!controller.signal.aborted && cursor < todo.length
+                        && sending < BATCH_UPLOADS && jobs.size + sending < windowSize) {
                     const i = todo[cursor];
                     cursor += 1;
-                    await task(i);
+                    sending += 1;
+                    send(i).then((response) => {
+                        if (!response || typeof response !== 'object') throw new Error('The server sent an empty response.');
+                        if (typeof response.job === 'string') jobs.set(response.job, i);
+                        else onDone(i, response);
+                    }).catch((err) => fail(i, err)).finally(() => {
+                        sending -= 1;
+                        sendMore();
+                        if (wake) wake();
+                    });
                 }
+            };
+            sendMore();
+            let misses = 0;
+            while (!controller.signal.aborted && (cursor < todo.length || sending > 0 || jobs.size > 0)) {
+                if (!jobs.size) {
+                    await new Promise((resolve) => { wake = resolve; });
+                    wake = null;
+                    continue;
+                }
+                let got;
+                try {
+                    got = await api.post('/v1/process/results', { ids: [...jobs.keys()], wait_seconds: 2 },
+                        { timeoutMs: 60000, signal: controller.signal, background: true });
+                    misses = 0;
+                } catch (err) {
+                    if (controller.signal.aborted) break;
+                    misses += 1;
+                    if (misses >= 5) {
+                        // The server stopped answering: give every image still out its error.
+                        for (const i of jobs.values()) fail(i, err);
+                        jobs.clear();
+                        cursor = todo.length;
+                        break;
+                    }
+                    await new Promise((resolve) => { setTimeout(resolve, 1000); });
+                    continue;
+                }
+                for (const [id, entry] of Object.entries((got && got.done) || {})) {
+                    if (!jobs.has(id)) continue;
+                    const i = jobs.get(id);
+                    jobs.delete(id);
+                    settle(i, entry);
+                }
+                for (const id of (got && got.unknown) || []) {
+                    if (!jobs.has(id)) continue;
+                    const i = jobs.get(id);
+                    jobs.delete(id);
+                    fail(i, new Error('The server no longer has this image. It may have restarted.'));
+                }
+                sendMore();
             }
-            await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, worker));
+            if (controller.signal.aborted && jobs.size) {
+                // Stopped: images that have not started are dropped on the server too.
+                api.post('/v1/process/cancel', { ids: [...jobs.keys()] }, { background: true }).catch(() => {});
+            }
         }
 
-        // One request per image, start to finish.
-        const onePass = (i) => api.postForm(items[i].file ? '/process' : '/process-url', formFor(fields, items[i]),
-            { timeoutMs: NO_TIMEOUT, signal: controller.signal }).then((response) => {
-            if (!response || typeof response !== 'object') throw new Error('The server sent an empty response.');
-            record(i, finished(i, response));
-        }).catch((err) => {
-            if (!controller.signal.aborted) record(i, failed(i, err));
-        });
+        // One job per image, start to finish.
+        const onePass = () => pass(items.map((_, i) => i),
+            (i) => api.postForm(items[i].file ? '/process' : '/process-url', formFor([...fields, ['async', '1']], items[i]), sendOptions),
+            (i, response) => record(i, finished(i, response)));
 
         // Two passes: OCR for every image, then parsing for every image, so the
         // engine swaps models once per batch instead of twice per image.
         async function twoPasses() {
             const tokens = new Map();
-            const finishFields = Object.fromEntries(fields.filter(([k]) => ['llm_model', 'prompt', 'include_wfo', 'include_cop90', 'llm_thinking_level', 'output_batch'].includes(k)));
+            const finishFields = Object.fromEntries(fields.filter(([k]) => ['llm_model', 'prompt', 'include_wfo', 'include_cop90', 'llm_thinking_level', 'output_batch', 'parallel'].includes(k)));
             phase = 'Reading labels';
             update();
             await pass(items.map((_, i) => i), (i) => api.postForm(items[i].file ? '/process' : '/process-url',
-                formFor([...fields, ['stage', 'ocr']], items[i]), { timeoutMs: NO_TIMEOUT, signal: controller.signal }).then((response) => {
-                if (!response || typeof response !== 'object') throw new Error('The server sent an empty response.');
+                formFor([...fields, ['stage', 'ocr'], ['async', '1']], items[i]), sendOptions), (i, response) => {
                 if (response.staged && response.stage_token) {
                     tokens.set(i, { token: response.stage_token, filename: response.filename });
                     read += 1;
@@ -1453,24 +1544,18 @@ export async function mount(panel) {
                 } else {
                     record(i, finished(i, response));     // already complete (nothing to parse)
                 }
-            }).catch((err) => {
-                if (!controller.signal.aborted) record(i, failed(i, err));
-            }));
+            });
             if (controller.signal.aborted) return;
             phase = 'Parsing';
             update();
-            await pass([...tokens.keys()], (i) => api.post('/v1/process/finish', { ...finishFields, stage_token: tokens.get(i).token },
-                { timeoutMs: NO_TIMEOUT, signal: controller.signal }).then((response) => {
-                if (!response || typeof response !== 'object') throw new Error('The server sent an empty response.');
-                record(i, finished(i, response));
-            }).catch((err) => {
-                if (!controller.signal.aborted) record(i, failed(i, err));
-            }));
+            await pass([...tokens.keys()], (i) => api.post('/v1/process/finish',
+                { ...finishFields, stage_token: tokens.get(i).token, async: true }, sendOptions),
+                (i, response) => record(i, finished(i, response)));
         }
 
         try {
             if (staged) await twoPasses();
-            else await pass(items.map((_, i) => i), onePass);
+            else await onePass();
         } finally {
             stopWatching();
             stageLine = '';

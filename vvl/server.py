@@ -153,7 +153,7 @@ def _prepare_detector(runtime, processor) -> None:
         logger.exception("Could not prepare the label detector.")
 
 
-def serve(*, host: str | None = None, port: int | None = None, threads: int = 8) -> int:
+def serve(*, host: str | None = None, port: int | None = None, threads: int = 16) -> int:
     host_explicit = host is not None
     host = host or DEFAULT_HOST
     if port is None:

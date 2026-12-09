@@ -17,6 +17,7 @@ vvl/jobs.py, held per app by vvl.runtime.Runtime. Run with `uv run vvl serve`.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ import uuid
 from pathlib import Path
 
 from flask import Blueprint, Flask, current_app, g, jsonify, make_response, request, send_from_directory
+from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 import vvl
@@ -43,7 +45,8 @@ from vvl.fetch.policy import TERMINAL_FETCH_FAILURES, check_url_destination, cla
 from vvl.images import process_uploaded_file_with_resize
 from vvl.llama.supervisor import SupervisorError
 from vvl.local_models import StoreError
-from vvl.pipeline import VoucherVisionProcessor
+from vvl.pipeline import MAX_CONCURRENT_REQUESTS, VoucherVisionProcessor
+from vvl.process_jobs import JobsFull, ProcessJobs
 from vvl.providers import ProviderState
 from vvl.runtime import Runtime
 from vvl.registry.loader import RegistryError, load_api_costs, load_local_models, load_providers
@@ -179,6 +182,7 @@ def _prepare(params):
         llm_thinking_level=llm_thinking_level,
         elevation_enabled=bool(current["enrichment"]["elevation"]),
         stage=_stage(params.get("stage")),
+        model_parallel=_parallel(params.get("parallel")),
         output=_output_batch(params.get("output_batch")),
     )
 
@@ -191,6 +195,20 @@ def _output_batch(batch_id):
         return current_app.extensions["vvl"]["outputs"].get(batch_id)
     except outputs.OutputError as exc:
         raise ApiError(exc.code, str(exc), status=exc.status) from None
+
+
+def _parallel(value):
+    """`parallel`: the most images of this batch that are with the models at one time
+    (1 to 96), or None for no limit of the batch's own."""
+    if value in (None, ""):
+        return None
+    try:
+        number = int(str(value).strip())
+    except ValueError:
+        number = 0
+    if not 1 <= number <= MAX_CONCURRENT_REQUESTS:
+        raise ApiError("INVALID_INPUT", f"parallel must be a number from 1 to {MAX_CONCURRENT_REQUESTS}.", status=400)
+    return number
 
 
 def _stage(value):
@@ -216,6 +234,7 @@ def _params_from_form(form):
         "llm_model": form.get("llm_model") or None,
         "ocr_thinking_level": form.get("ocr_thinking_level"),
         "llm_thinking_level": form.get("llm_thinking_level"),
+        "parallel": form.get("parallel"),
     }
 
 
@@ -233,6 +252,7 @@ def _params_from_json(data):
         "llm_model": data.get("llm_model") or None,
         "ocr_thinking_level": data.get("ocr_thinking_level"),
         "llm_thinking_level": data.get("llm_thinking_level"),
+        "parallel": data.get("parallel"),
     }
 
 
@@ -259,6 +279,38 @@ def health_check():
     })
 
 
+def _wants_async(source) -> bool:
+    """`async=1` (form or JSON): answer with a job id now, the result later (vvl/process_jobs.py)."""
+    return _as_bool(source.get("async") if source is not None else None, False)
+
+
+def _answer(work, run_async):
+    """Run `work() -> (body, status)` now, or as a background job that answers 202 with its id."""
+    if not run_async:
+        body, status = work()
+        return _json_response(body, status)
+
+    flask_app = current_app._get_current_object()
+    request_id = current_request_id()
+
+    def in_app(func, *args):
+        with flask_app.app_context():
+            g.request_id = request_id       # the log lines of the job carry the request's id
+            return func(*args)
+
+    def failed(exc):
+        logger.error("Background image job failed (request_id=%s)", request_id, exc_info=exc)
+        return _error_payload(
+            "INTERNAL_ERROR", "The request could not be completed. Quote the request id when reporting this."), 500
+
+    try:
+        job_id = current_app.extensions["vvl"]["process_jobs"].submit(
+            lambda: in_app(work), lambda exc: in_app(failed, exc))
+    except JobsFull as exc:
+        return _error_response("SERVER_BUSY", str(exc), status=429)
+    return _json_response({"job": job_id, "state": "queued"}, 202)
+
+
 @core.post("/process")
 def process_image():
     """Process an uploaded image (or PDF) with automatic resizing."""
@@ -276,23 +328,25 @@ def process_image():
         )
 
     process_kwargs = _prepare(_params_from_form(request.form))
+    # The upload's stream closes with the request: keep the bytes for the work below.
+    filename, content_type, data = file.filename, file.content_type, file.read()
 
-    if file.filename.lower().endswith(".pdf"):
-        logger.info("PDF upload detected: %s", file.filename)
-        process_kwargs["stage"] = None      # PDFs are always processed in one pass
-        results, status_code = processor.process_pdf_request(file=file, **process_kwargs)
-    else:
+    def work():
+        upload = FileStorage(stream=io.BytesIO(data), filename=filename, content_type=content_type)
+        if filename.lower().endswith(".pdf"):
+            logger.info("PDF upload detected: %s", filename)
+            process_kwargs["stage"] = None      # PDFs are always processed in one pass
+            return processor.process_pdf_request(file=upload, **process_kwargs)
         try:
-            file = process_uploaded_file_with_resize(file)
+            upload = process_uploaded_file_with_resize(upload)
         except Exception:
             logger.exception("Image preparation failed (request_id=%s)", current_request_id())
-            return _error_response(
+            return _error_payload(
                 "INVALID_INPUT",
-                "The uploaded image could not be read. It may be corrupt or an unsupported format.",
-                status=400)
-        results, status_code = processor.process_image_request(file=file, **process_kwargs)
+                "The uploaded image could not be read. It may be corrupt or an unsupported format."), 400
+        return processor.process_image_request(file=upload, **process_kwargs)
 
-    return _json_response(results, status_code)
+    return _answer(work, _wants_async(request.form))
 
 
 @core.post("/v1/process/finish")
@@ -300,7 +354,7 @@ def process_finish():
     """Second pass of a two-pass batch: parse an image whose OCR result was saved
     by a `stage=ocr` request. Body (JSON or form): `stage_token`, plus the usual
     optional `llm_model`, `prompt`, `include_wfo`, `include_cop90`,
-    `llm_thinking_level`. Returns what a one-pass /process request returns."""
+    `llm_thinking_level`, `async`. Returns what a one-pass /process request returns."""
     if request.is_json:
         data = request.get_json(silent=True)
         data = data if isinstance(data, dict) else {}
@@ -315,9 +369,12 @@ def process_finish():
     params["ocr_only"] = params["notebook_mode"] = False
     process_kwargs = _prepare(params)
     process_kwargs["stage"] = "parse"
-    results, status_code = _processor().process_image_request(file=None, stage_token=token.strip(),
-                                                              **process_kwargs)
-    return _json_response(results, status_code)
+    processor = _processor()
+
+    def work():
+        return processor.process_image_request(file=None, stage_token=token.strip(), **process_kwargs)
+
+    return _answer(work, _wants_async(data))
 
 
 @core.post("/process-url")
@@ -330,6 +387,7 @@ def process_image_by_url():
         image_url = str(data.get("image_url")).strip()
         params = _params_from_json(data)
     else:
+        data = request.form
         if not request.form.get("image_url"):
             return _error_response("INVALID_INPUT", "No image URL provided", status=400)
         image_url = request.form.get("image_url").strip()
@@ -344,32 +402,75 @@ def process_image_by_url():
         logger.warning("Rejected image URL (request_id=%s): %s", current_request_id(), url_error.error_code)
         return _error_response(url_error.error_code, url_error.error, status=url_error.status,
                                details={"url_source": image_url})
+    processor = _processor()
 
-    file_obj = None
-    try:
+    def work():
+        file_obj = None
         try:
-            file_obj, _filename = fetch_image(image_url)
-        except TERMINAL_FETCH_FAILURES as e:
-            code, status, message = classify_fetch_failure(e)
-            logger.warning("Terminal fetch failure (request_id=%s): %s -> %s",
-                           current_request_id(), type(e).__name__, code)
-            return _error_response(code, message, status=status, details={"url_source": image_url})
-        except Exception as e:
-            code, status, message = classify_fetch_failure(e)
-            logger.error("URL fetch failed (request_id=%s) -> %s %s (%s)",
-                         current_request_id(), code, status, type(e).__name__)
-            return _error_response(code, message, status=status, details={"url_source": image_url})
+            try:
+                file_obj, _filename = fetch_image(image_url)
+            except TERMINAL_FETCH_FAILURES as e:
+                code, status, message = classify_fetch_failure(e)
+                logger.warning("Terminal fetch failure (request_id=%s): %s -> %s",
+                               current_request_id(), type(e).__name__, code)
+                return _error_payload(code, message, details={"url_source": image_url}), status
+            except Exception as e:
+                code, status, message = classify_fetch_failure(e)
+                logger.error("URL fetch failed (request_id=%s) -> %s %s (%s)",
+                             current_request_id(), code, status, type(e).__name__)
+                return _error_payload(code, message, details={"url_source": image_url}), status
 
-        results, status_code = _processor().process_image_request(file=file_obj, **process_kwargs)
-        return _json_response(results, status_code)
-    finally:
-        # The downloader may hand back a FileStorage wrapping a spooled temp file.
-        try:
-            close = getattr(file_obj, "close", None)
-            if callable(close):
-                close()
-        except Exception:
-            logger.debug("Could not close the fetched image stream", exc_info=True)
+            return processor.process_image_request(file=file_obj, **process_kwargs)
+        finally:
+            # The downloader may hand back a FileStorage wrapping a spooled temp file.
+            try:
+                close = getattr(file_obj, "close", None)
+                if callable(close):
+                    close()
+            except Exception:
+                logger.debug("Could not close the fetched image stream", exc_info=True)
+
+    return _answer(work, _wants_async(data))
+
+
+def _job_ids():
+    data = request.get_json(silent=True)
+    ids = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise ApiError("INVALID_INPUT", "Send {\"ids\": [job ids]}.", status=400)
+    return ids, data
+
+
+@core.post("/v1/process/results")
+def process_results():
+    """The finished jobs among `ids`, each handed out once. `wait_seconds` (0 to 25) holds
+    the request until one of them is finished."""
+    ids, data = _job_ids()
+    wait = data.get("wait_seconds")
+    wait = float(wait) if isinstance(wait, (int, float)) and not isinstance(wait, bool) else 0.0
+    return _json_response(current_app.extensions["vvl"]["process_jobs"].collect(ids, wait), 200)
+
+
+@core.post("/v1/process/cancel")
+def process_cancel():
+    """Drop these jobs (a stopped batch). Jobs that have not started never run."""
+    ids, _data = _job_ids()
+    return jsonify({"cancelled": current_app.extensions["vvl"]["process_jobs"].cancel(ids)})
+
+
+@core.get("/v1/process/capacity")
+def process_capacity():
+    """What a batch needs to pace itself. `collage_workers` label collages are built at a
+    time (worked out from this computer); a batch keeps `lookahead` more images going than
+    its models take at once, so collages are ready before a model call ends."""
+    collage = _processor().collage_gate.status()
+    return jsonify({
+        "collage_workers": collage["workers"],
+        "collage": collage,
+        "lookahead": max(2, collage["workers"]),
+        "max_images": _processor().throttler.max_concurrent,
+        "jobs": current_app.extensions["vvl"]["process_jobs"].status(),
+    })
 
 
 @core.get("/prompts")
@@ -534,6 +635,8 @@ def create_app(*, token: str | None = None, config: dict | None = None) -> Flask
     runtime_obj.detector_gpu.on_installed = processor.reset_collage
     flask_app.extensions["vvl"] = {
         "processor": processor,
+        # Images sent with async=1: run in the background, collected later (vvl/process_jobs.py).
+        "process_jobs": ProcessJobs(),
         "provider_state": ProviderState(),
         # The results folders of this run of the app (vvl/outputs.py).
         "outputs": outputs.OutputStore(),

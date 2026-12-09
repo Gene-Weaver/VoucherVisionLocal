@@ -154,9 +154,10 @@ export function mountOpenRouterGallery(host, provider) {
     }
 
     function renderHead() {
-        const [low, high] = data.concurrency_range || [1, 4];
-        const levels = [];
-        for (let n = low; n <= high; n += 1) levels.push(n);
+        const [low, high] = data.concurrency_range || [1, 32];
+        // A few steps across the range, plus the saved value when it is not one of them.
+        const levels = [...new Set([1, 2, 4, 8, 16, 32, low, high, data.concurrency])]
+            .filter((n) => Number.isInteger(n) && n >= low && n <= high).sort((a, b) => a - b);
         let credit = null;
         if (account && account.ok) {
             const left = account.limit_remaining_usd;
@@ -170,7 +171,7 @@ export function mountOpenRouterGallery(host, provider) {
             el('button', { type: 'button', class: 'link-button', onclick: () => gotoTab('keys', provider.id) }, data.configured ? 'Key' : 'Add key'),
             credit,
             el('span', { class: 'spacer' }),
-            el('span', { class: 'org-conc' }, 'Parallel', infoTip('Concurrent requests sent during a batch.'),
+            el('span', { class: 'org-conc' }, 'Parallel', infoTip('Model requests sent to OpenRouter at the same time during a batch. Lower it if OpenRouter answers that the account is rate-limited.'),
                 el('span', { class: 'org-seg', role: 'group', 'aria-label': 'Parallel requests' }, levels.map((n) =>
                     el('button', { type: 'button', 'aria-pressed': String(n === data.concurrency),
                         onclick: () => saveSetting({ concurrency: n }, () => { data.concurrency = n; renderHead(); }) }, String(n))))),

@@ -7,7 +7,7 @@
                                               the models shown in the OCR and parsing pickers
     GET  /v1/openrouter/account               credits and limits of the saved key
 
-The number of requests sent at once is `openrouter.concurrency` (1 to 4) in
+The number of requests sent at once is `openrouter.concurrency` (1 to 32) in
 PUT /v1/settings.
 """
 

@@ -14,6 +14,8 @@ bp = Blueprint("vvl_detector", __name__)
 def detector_payload() -> dict:
     payload = runtime().detector.state()
     payload.update(vvl_state()["processor"].collage_status())
+    # How many collages are built at once, worked out from this computer (vvl/collage_auto.py).
+    payload["collage"] = vvl_state()["processor"].collage_gate.status()
     payload["gpu"] = runtime().detector_gpu.state()
     return payload
 

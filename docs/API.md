@@ -1047,7 +1047,7 @@ provider; a model without one fails with a plain message. Verified 2026-11-20 wi
 OpenRouter tab is the gallery (`ui/js/tabs/openrouter_gallery.js`): a filter rail (use, search, owner, private
 providers, cost, release date, abilities) and a sortable table.
 
-**Concurrent requests.** `openrouter.concurrency` (1 to 4, default 4) is the
+**Concurrent requests.** `openrouter.concurrency` (1 to 32, default 32) is the
 most OpenRouter requests this app runs at one time. It is enforced in the
 server (`vvl.openrouter.limiter`), so a batch that sends more simply waits its
 turn, and the batch slider on the VVL tab follows it. OCR and parsing requests
@@ -1076,7 +1076,7 @@ limited to about 20 requests a minute. Errors: 401 -> `UPSTREAM_AUTH_FAILED`,
   }],
   "owners": [{"id": "openai", "label": "OpenAI", "count": 106, "vision": 97}],
   "fetched_at": 1795190000.0, "stale": false, "error": null,
-  "added": ["google/gemini-3.8-flash"], "concurrency": 4, "concurrency_range": [1, 4],
+  "added": ["google/gemini-3.8-flash"], "concurrency": 32, "concurrency_range": [1, 32],
   "configured": true, "selection": {"ocr": ["..."], "parse": "..."},
   "cost_tokens": {"ocr": {"typical": {"in": 1300, "out": 150}, "high": {"in": 1500, "out": 1000}}, "parse": {"...": "..."}},
   "key_url": "https://openrouter.ai/settings/keys"
@@ -1096,7 +1096,7 @@ catalog payload.
 "limit_remaining_usd", "is_free_tier", "message"}` from OpenRouter's `GET /key`.
 The key itself is never returned.
 
-`PUT /v1/settings` accepts `{"openrouter": {"concurrency": 1..4}}`.
+`PUT /v1/settings` accepts `{"openrouter": {"concurrency": 1..32}}`.
 
 `GET /v1/models`: OpenRouter's entry of `api.providers` has
 `models_state: "catalog"`, the added models (with `roles` and `capabilities`),
@@ -1222,3 +1222,59 @@ notebook runs have no record and add no row. If `results.xlsx` cannot be replace
 in Excel on Windows), the records are written to `results_<timestamp>.xlsx` and reported
 in `errors`. No CSV is written: VoucherVisionGO marks its CSV export "use at your own
 risk" because Excel converts its cells.
+
+## 17. Batches: background jobs and the automatic label collage
+
+A batch has two kinds of work with separate limits, and neither is set by hand
+for the collage:
+
+| Step | How many at once | Decided by |
+|---|---|---|
+| Label collage | `collage_workers` | this computer (`vvl/collage_auto.py`) |
+| Model calls, OpenRouter | `openrouter.concurrency`, 1 to 32 | the user (Models tab) |
+| Model calls, local engine | the engine's request slots | GPU memory (section 11), or `engine.parallel` |
+
+**Label collage.** Reading the image and cutting and encoding the crops runs
+for several images at once; the label detector takes one image at a time (its
+GPU, or every core on the CPU). The number of builders is the time one image
+takes divided by the detector's share of it, rounded up, plus one, measured
+as a moving average while the app runs, and never more than the processor
+cores minus one or the free memory (384 MB a builder) allow; at most 16, and
+4 before anything was measured. It is worked out again for every image.
+`GET /v1/detector` reports it as `collage`:
+`{"workers", "limited_by": "detector"|"cores"|"memory", "active", "waiting",
+"built", "seconds_per_image", "detector_seconds"}`.
+
+**Background jobs.** The desktop window keeps at most six requests to the
+server open, so a batch does not hold one request per image. `/process`,
+`/process-url` and `/v1/process/finish` accept `async` (`1`/`true`): the
+request is checked as usual (a bad model, prompt or file answers at once) and
+then answers `202 {"job": "<id>", "state": "queued"}`. The image is processed
+on a server thread by the same code as the plain request.
+
+- `POST /v1/process/results` `{"ids": [...], "wait_seconds": 0..25}` ->
+  `{"done": {"<id>": {"status": 200, "body": {...}}}, "pending": [...],
+  "unknown": [...]}`. `body` and `status` are what the plain request would
+  have answered. A finished job is handed out once; uncollected results are
+  dropped after an hour. `wait_seconds` holds the request until one of the
+  jobs is finished.
+- `POST /v1/process/cancel` `{"ids": [...]}` -> `{"cancelled": n}`. A job that
+  has not started never runs; a running one finishes its model call and its
+  result is dropped.
+- `GET /v1/process/capacity` -> `{"collage_workers", "collage": {...},
+  "lookahead", "max_images": 96, "jobs": {"queued", "running", "done"}}`.
+
+**Pacing.** `parallel` (1 to 96, on the three processing routes) is the most
+images of one results folder (`output_batch`) that are with the models at a
+time; an image waits for its turn after its collage is built. The VVL tab
+sends `parallel` = its Parallel slider (1 to 32, which follows the OpenRouter
+or engine limit) and keeps `parallel + lookahead` jobs going, so the next
+collages are ready when a model call ends. The server takes at most 96 images
+at a time (`SERVER_BUSY` above that) and runs 64 jobs at once; `vvl serve`
+uses 16 request threads.
+
+Measured on an Apple M-series laptop (Core ML detector, 32 sheets of 19 MP):
+one collage takes 0.31 s, 0.18 s of it in the detector, so 3 builders, about
+3.5 collages a second. With a 3 s OCR call and a 3 s parsing call per image
+the 32 sheets finished in 15.7 s from the VVL tab with Parallel at 32 (up to
+25 model calls at once; the collages, not the models, set the pace).

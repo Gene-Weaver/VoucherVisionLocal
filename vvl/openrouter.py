@@ -19,7 +19,7 @@ requests are sent with `provider: {"zdr": true}`, so OpenRouter only routes
 them to such a provider.
 
 It also holds the request limiter: OpenRouter requests from this app run at most
-`openrouter.concurrency` (1 to 4) at a time, whatever the batch asks for.
+`openrouter.concurrency` (1 to 32) at a time, whatever the batch asks for.
 """
 
 from __future__ import annotations
@@ -50,8 +50,8 @@ MAX_CATALOG_MODELS = 5000
 DESCRIPTION_CHARS = 420
 
 CONCURRENCY_MIN = 1
-CONCURRENCY_MAX = 4
-CONCURRENCY_DEFAULT = 4
+CONCURRENCY_MAX = 32
+CONCURRENCY_DEFAULT = 32
 MAX_ADDED_MODELS = 200
 
 THINKING_LEVELS = ("low", "medium", "high")
