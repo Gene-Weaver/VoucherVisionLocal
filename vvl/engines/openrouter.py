@@ -176,28 +176,48 @@ class OpenRouterEngine:
     # -- request building -------------------------------------------------
 
     def _step_options(self, step: str, thinking_level: str, max_output_tokens: int,
-                      effort: str | None = None) -> StepOptions:
+                      effort: str | None = None) -> tuple[StepOptions, str]:
+        """Build OpenAI-compatible step options and the effective reasoning label."""
+        from vvl import generation
+
         reasons = bool(self.capabilities.thinking_levels)
-        limit = (MAX_TOKENS_REASONING if reasons else MAX_TOKENS)[step]
-        model_limit = (self.model or {}).get("max_output_tokens")
-        if model_limit:
-            limit = min(limit, int(model_limit))
+        explicit_level = thinking_level if thinking_level in openrouter.THINKING_LEVELS else ""
+        gen_req = generation.openrouter_step_request(self.model_id, step, self._settings, self.model)
+        if explicit_level:
+            limit = (MAX_TOKENS_REASONING if reasons else MAX_TOKENS)[step]
+            model_limit = (self.model or {}).get("max_output_tokens")
+            if model_limit:
+                limit = min(limit, int(model_limit))
+        else:
+            limit = gen_req["max_tokens"]
         if max_output_tokens:
             limit = min(limit, int(max_output_tokens))
         extra: dict = {}
+        effective_reasoning = ""
         if reasons:
-            level = thinking_level if thinking_level in openrouter.THINKING_LEVELS else "low"
             include = os.environ.get("VVL_OPENROUTER_INCLUDE_REASONING") == "1"
-            # exclude: the reasoning is paid for but its text is not sent back.
             if effort is not None:
                 extra["reasoning"] = {"effort": effort, "exclude": not include}
+                effective_reasoning = effort
             elif os.environ.get("VVL_OPENROUTER_REASONING") == "default":
                 extra["reasoning"] = {"enabled": True, "exclude": not include}
+                effective_reasoning = "default"
+            elif explicit_level:
+                extra["reasoning"] = {"effort": explicit_level, "exclude": not include}
+                effective_reasoning = explicit_level
+            elif gen_req["reasoning"] == "on":
+                extra["reasoning"] = {"effort": gen_req["strength"] or "low", "exclude": not include}
+                effective_reasoning = gen_req["strength"] or "low"
             else:
-                extra["reasoning"] = {"effort": level, "exclude": not include}
-        detail = os.environ.get("VVL_OPENROUTER_IMAGE_DETAIL") if step == "ocr" else None
-        return StepOptions(max_tokens=limit, sampling={}, image_first=True, extra_body=extra,
-                           image_detail=detail if detail in ("high", "low", "auto") else None)
+                extra["reasoning"] = {"effort": "none", "exclude": not include}
+                effective_reasoning = "none"
+        env_detail = os.environ.get("VVL_OPENROUTER_IMAGE_DETAIL") if step == "ocr" else None
+        detail = env_detail if env_detail in ("high", "low", "auto") else gen_req.get("image_detail")
+        return (
+            StepOptions(max_tokens=limit, sampling={}, image_first=True, extra_body=extra,
+                        image_detail=detail if detail in ("high", "low", "auto") else None),
+            effective_reasoning,
+        )
 
     def _engine(self, options: StepOptions, *, structured: bool, step: str = "") -> OpenAICompatEngine:
         log_path = os.environ.get("VVL_OPENROUTER_LOG")
@@ -272,17 +292,28 @@ class OpenRouterEngine:
         """Send one step. Variants are tried in turn while OpenRouter refuses the request
         fields (HTTP 400, 404, 422): the JSON schema, then, in "reasoning off" mode, the
         next more permissive reasoning setting. A refused request costs nothing."""
+        from vvl import generation
+
         efforts: tuple = (None,)
-        if os.environ.get("VVL_OPENROUTER_REASONING") == "off" and self.capabilities.thinking_levels:
-            efforts = OFF_EFFORTS
+        explicit_level = request.thinking_level if request.thinking_level in openrouter.THINKING_LEVELS else ""
+        if self.capabilities.thinking_levels:
+            env_off = os.environ.get("VVL_OPENROUTER_REASONING") == "off"
+            gen_off = (
+                not explicit_level
+                and os.environ.get("VVL_OPENROUTER_REASONING") != "default"
+                and generation.openrouter_step_request(self.model_id, step, self._settings, self.model)["reasoning"] == "off"
+            )
+            if env_off or gen_off:
+                efforts = OFF_EFFORTS
         variants = [(effort, use_schema) for effort in efforts for use_schema in ((True, False) if structured else (False,))]
         last = None
         with self._limiter.slot(self._concurrency()):
             for effort, use_schema in variants:
-                options = self._step_options(step, request.thinking_level, request.max_output_tokens, effort)
+                options, effective_reasoning = self._step_options(step, request.thinking_level, request.max_output_tokens, effort)
                 engine = self._engine(options, structured=use_schema, step=step)
                 try:
-                    return engine.ocr(request) if step == "ocr" else engine.parse(request)
+                    result = engine.ocr(request) if step == "ocr" else engine.parse(request)
+                    return result, effective_reasoning
                 except EngineError as error:
                     last = error
                     if getattr(error, "upstream_status", None) not in SCHEMA_FALLBACK_STATUS:
@@ -294,11 +325,13 @@ class OpenRouterEngine:
     def ocr(self, request: OCRRequest):
         if not self.capabilities.vision:
             raise EngineError(REASON_NO_VISION, code="MODEL_NOT_AVAILABLE", status=409)
-        return self._priced(self._run("ocr", request, False), request.thinking_level)
+        result, effective = self._run("ocr", request, False)
+        return self._priced(result, effective)
 
     def parse(self, request: ParseRequest):
         structured = bool(self.capabilities.structured_output and request.json_schema)
-        return self._priced(self._run("parse", request, structured), request.thinking_level)
+        result, effective = self._run("parse", request, structured)
+        return self._priced(result, effective)
 
 
 def create(ref: ModelRef, context: ResolveContext) -> OpenRouterEngine:

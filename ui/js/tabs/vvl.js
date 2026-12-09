@@ -128,19 +128,17 @@ export async function mount(panel) {
 
     // ------------------------------------------------------------ step 1: models
     const pickers = {
-        ocr: { title: 'OCR', tip: 'Reads text from specimen images (up to 4 models).', input: 'checkbox', list: el('div', { class: 'model-list' }), thinking: null },
-        parse: { title: 'Parsing', tip: 'Extracts structured fields from the OCR text.', input: 'radio', list: el('div', { class: 'model-list' }), thinking: null },
+        ocr: { title: 'OCR', tip: 'Reads text from specimen images (up to 4 models).', input: 'checkbox', list: el('div', { class: 'model-list' }) },
+        parse: { title: 'Parsing', tip: 'Extracts structured fields from the OCR text.', input: 'radio', list: el('div', { class: 'model-list' }) },
     };
-    for (const [role, p] of Object.entries(pickers)) {
-        const select = el('select', { id: `${role}ThinkingLevel`, onchange: () => prefs.set(`thinking.${role}`, select.value) });
-        p.thinking = { select, node: el('div', { class: 'thinking-level-control', hidden: true }, el('label', { for: select.id }, 'Thinking'), select) };
+    for (const p of Object.values(pickers)) {
         // The models chosen now, shown at the right of the card title (easy to spot two OCR models).
         p.chosen = el('span', { class: 'picker-chosen', 'aria-live': 'polite' });
         p.card = el('div', { class: 'settings-card' },
             el('h3', { class: 'picker-title' },
                 el('span', { class: 'picker-title-main' }, p.title, infoTip(p.tip, 'start')),
                 p.chosen),
-            p.thinking.node, p.list);
+            p.list);
     }
     // Per-step model settings (reasoning, output length, ...) under each card's model list.
     const genSettings = mountGenSettings({ ocr: pickers.ocr.card, parse: pickers.parse.card });
@@ -209,8 +207,16 @@ export async function mount(panel) {
         if (local && Number.isFinite(engineParallel)) limits.push(engineParallel);
         if (hosted) limits.push(hosted);
         const cap = limits.length ? Math.min(...limits) : null;
+        const modeKey = `${local ? 'L' : ''}${hosted ? 'O' : ''}`;
         for (const item of sliders) {
             const limited = cap !== null;
+            if (item.modeKey !== undefined && item.modeKey !== modeKey) {
+                item.touched = false;
+            }
+            item.modeKey = modeKey;
+            if (limited && Number(item.slider.value) > cap && !item.touchedByCap) {
+                item.touched = false;
+            }
             if (limited && !item.touched && Number(item.slider.value) !== cap) {
                 item.slider.value = String(Math.max(1, Math.min(Number(item.slider.max), cap)));
                 item.value.textContent = item.slider.value;
@@ -252,25 +258,6 @@ export async function mount(panel) {
 
     function entry(role, id) {
         return selectable[role].find((e) => e.model_id === id) || null;
-    }
-
-    function selectedLevels(role) {
-        const ids = role === 'ocr' ? selection.ocr : [selection.parse];
-        const sets = ids.map((id) => entry(role, id)).filter(Boolean)
-            .map((e) => (e.capabilities && Array.isArray(e.capabilities.thinking_levels) ? e.capabilities.thinking_levels : []))
-            .filter((levels) => levels.length);
-        if (!sets.length) return [];
-        return sets[0].filter((level) => sets.every((s) => s.includes(level)));
-    }
-
-    function updateThinking(role) {
-        const { select, node } = pickers[role].thinking;
-        const levels = selectedLevels(role);
-        node.hidden = levels.length === 0;
-        if (!levels.length) return;
-        const wanted = levels.includes(select.value) ? select.value : prefs.get(`thinking.${role}`, null);
-        replace(select, levels.map((level) => el('option', { value: level }, level.charAt(0).toUpperCase() + level.slice(1))));
-        select.value = levels.includes(wanted) ? wanted : levels[levels.length - 1];
     }
 
     // One save at a time, always of the latest choice: two saves on their way
@@ -430,7 +417,6 @@ export async function mount(panel) {
                         } else {
                             selection.parse = input.value;
                         }
-                        updateThinking(role);
                         selectionChanged();
                         saveSelection();
                         // Refresh the "Selected:" lines, keeping keyboard focus on this choice.
@@ -449,7 +435,6 @@ export async function mount(panel) {
             details.appendChild(box);
             p.list.appendChild(details);
         }
-        updateThinking(role);
     }
 
     async function loadModels() {
@@ -460,27 +445,33 @@ export async function mount(panel) {
                 ocr: (data.selectable && data.selectable.ocr) || [],
                 parse: (data.selectable && data.selectable.parse) || [],
             };
-            const sel = data.selection || {};
-            const runnable = (role, id) => Boolean(entry(role, id) && entry(role, id).runnable);
-            selection = {
-                ocr: (Array.isArray(sel.ocr) ? sel.ocr : []).filter((id) => runnable('ocr', id)),
-                parse: runnable('parse', sel.parse) ? sel.parse : null,
-            };
             apiProviders = (data.api && Array.isArray(data.api.providers)) ? data.api.providers : [];
             installState = new Map(((data.local && data.local.families) || [])
                 .flatMap((f) => (f.builds || []).map((b) => [b.model_id || `local:${b.id}`, b.install_state])));
-            // With nothing usable saved, start from the first model that can run, primary family first.
+            const sel = data.selection || {};
+            const visRunnable = (role, id) => visible(role).some((e) => e.model_id === id && e.runnable);
+            const savedOcr = Array.isArray(sel.ocr) ? sel.ocr : [];
+            const savedParse = sel.parse || null;
+            selection = {
+                ocr: savedOcr.filter((id) => visRunnable('ocr', id)),
+                parse: visRunnable('parse', savedParse) ? savedParse : null,
+            };
+            // With nothing usable saved (including hidden demo:mock once real models exist),
+            // start from the first visible model that can run, primary family first.
             const firstRunnable = (role) => {
                 const shown = familiesFor(role).flatMap((f) => f.items).filter((e) => e.runnable);
                 return shown[0] ? shown[0].model_id : null;
             };
             if (!selection.ocr.length) selection.ocr = [firstRunnable('ocr')].filter(Boolean);
             if (!selection.parse) selection.parse = firstRunnable('parse');
+            const changed = selection.ocr.length && selection.parse
+                && (selection.parse !== savedParse || selection.ocr.join(',') !== savedOcr.join(','));
             localLabels = new Map([...selectable.ocr, ...selectable.parse].filter((e) => isLocal(e.model_id)).map((e) => [e.model_id, e.label]));
             renderPicker('ocr');
             renderPicker('parse');
             selectionChanged();
-            genSettings.refresh();
+            if (changed) saveSelection();
+            else genSettings.refresh();
         } catch (err) {
             selectable = { ocr: [], parse: [] };
             selection = { ocr: [], parse: null };
@@ -634,8 +625,6 @@ export async function mount(panel) {
         if (skipCollage.input.checked) fields.push(['skip_label_collage', 'true']);
         fields.push(['include_wfo', String(wfoBox.checked && !wfoBox.disabled)]);
         fields.push(['include_cop90', String(elevBox.checked && !elevBox.disabled)]);
-        if (!pickers.ocr.thinking.node.hidden) fields.push(['ocr_thinking_level', pickers.ocr.thinking.select.value]);
-        if (!pickers.parse.thinking.node.hidden) fields.push(['llm_thinking_level', pickers.parse.thinking.select.value]);
         return fields;
     }
 
@@ -1261,11 +1250,12 @@ export async function mount(panel) {
         const value = el('span', { class: 'concurrency-value' }, slider.value);
         const note = el('p', { class: 'help-text concurrency-note', id: `${idPrefix}ConcurrencyNote`, hidden: true });
         slider.setAttribute('aria-describedby', note.id);
-        const item = { slider, value, note, touched: false };
+        const item = { slider, value, note, touched: false, touchedByCap: false, modeKey: undefined };
         sliders.push(item);
         slider.addEventListener('input', () => {
             value.textContent = slider.value;
             item.touched = true;
+            item.touchedByCap = true;
             // Remembered for other models; a choice made for the local engine's limit is not.
             if (!localModelsInUse().all.length && !openRouterLimit()) prefs.set('concurrency', Number(slider.value));
             applyConcurrencyLimit();

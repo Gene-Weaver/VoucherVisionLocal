@@ -153,10 +153,10 @@ def test_app_route(client, auth, vvl_env):
     assert body["paths"]["settings_file"] == str(vvl_env["VVL_SETTINGS_PATH"])
     assert body["paths"]["prompts_user"] == str(vvl_env["VVL_PROMPTS_USER_DIR"])
     assert body["features"] == {
-        "demo_engine": True, "local_inference": True, "api_inference": False, "engine_install": True,
+        "demo_engine": True, "local_inference": True, "api_inference": True, "engine_install": True,
         "model_download": True, "enrichment_elevation": True, "enrichment_wfo": False,
     }
-    assert set(body["feature_notes"]) == {"api_inference", "enrichment_wfo"}
+    assert set(body["feature_notes"]) == {"enrichment_wfo"}
     assert not vvl_env["VVL_PRIVATE_PATH"].exists()
 
 

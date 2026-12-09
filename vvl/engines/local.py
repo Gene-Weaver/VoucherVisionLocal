@@ -117,7 +117,12 @@ class LocalEngine:
                     service_label="The local engine",
                 )
                 engine = OpenAICompatEngine(config)
-                return engine.ocr(request) if step == "ocr" else engine.parse(request)
+                result = engine.ocr(request) if step == "ocr" else engine.parse(request)
+                if sent["reasoning"] is not None:
+                    result.thinking_budget_requested = (
+                        sent["strength"] or "on" if sent["reasoning"] == "on" else (sent["strength"] or "off")
+                    )
+                return result
         except EngineNotReady as exc:
             raise EngineError(f"The local engine is not ready: {exc.message}", code="ENGINE_NOT_READY",
                               status=503) from None

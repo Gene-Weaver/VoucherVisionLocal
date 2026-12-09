@@ -157,6 +157,11 @@ def _prepare(params):
     except ValueError as exc:
         raise ApiError("INVALID_INPUT", str(exc), status=400,
                        details={"allowed_thinking_levels": list(ALLOWED_THINKING_LEVELS)}) from None
+    # Empty string means "not explicitly overridden on this request; use saved generation settings".
+    if params["ocr_thinking_level"] in (None, ""):
+        ocr_thinking_level = ""
+    if params["llm_thinking_level"] in (None, ""):
+        llm_thinking_level = ""
 
     ocr_only, notebook_mode = params["ocr_only"], params["notebook_mode"]
     ocr_engines, parse_engine, current = resolve_models(

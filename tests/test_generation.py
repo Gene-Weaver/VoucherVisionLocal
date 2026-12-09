@@ -193,3 +193,38 @@ def test_settings_accept_only_known_strength_levels():
     assert ok["generation"]["ocr"]["strength"] == "xhigh"
     with pytest.raises(settings.SettingsError):
         settings.validate_update({"generation": {"parse": {"strength": "max"}}})
+
+
+def test_openrouter_models_in_generation_route(client, auth, vvl_env, monkeypatch):
+    import time
+    from vvl import openrouter
+
+    cat = openrouter.Catalog()
+    cat._set([{
+        "id": "anthropic/claude-test", "model_id": "api:openrouter:anthropic/claude-test",
+        "name": "Claude Test", "full_name": "Anthropic: Claude Test",
+        "vision": True, "reasoning": True, "structured_output": True,
+        "max_output_tokens": 64000, "price_in": 2.0, "price_out": 6.0,
+    }], time.time())
+    monkeypatch.setattr(openrouter, "catalog", cat)
+    vvl_env["VVL_SETTINGS_PATH"].write_text(yaml.safe_dump({
+        "selection": {"ocr": ["api:openrouter:anthropic/claude-test"], "parse": "api:openrouter:anthropic/claude-test"},
+    }))
+    body = client.get("/v1/generation", headers=auth).get_json()
+    assert [m["model_id"] for m in body["ocr"]["models"]] == ["api:openrouter:anthropic/claude-test"]
+    assert body["ocr"]["applicable"] == {"reasoning": True, "strength": True, "output_length": True, "image_detail": True}
+    assert body["parse"]["applicable"] == {"reasoning": True, "strength": True, "output_length": True, "image_detail": False}
+    assert body["context"]["models"] == [], "cloud models have no local context window control"
+    ocr_m = body["ocr"]["models"][0]
+    assert ocr_m["controls"]["strength"] == {"options": ["low", "medium", "high"], "default": "low"}
+    assert ocr_m["controls"]["image_detail"]["needs_engine_restart"] is False
+    assert ocr_m["sent"]["reasoning"] == {"effort": "none", "exclude": True}
+    assert ocr_m["sent"]["max_tokens"] == 8192
+
+    updated = client.put("/v1/generation", headers=auth, json={
+        "ocr": {"reasoning": "on", "strength": "medium", "output_length": "long", "image_detail": "high"},
+    }).get_json()
+    sent = updated["ocr"]["models"][0]["sent"]
+    assert sent["reasoning"] == {"effort": "medium", "exclude": True}
+    assert sent["max_tokens"] == 32768
+    assert sent["image_detail"] == "high"

@@ -23,7 +23,7 @@ bp = Blueprint("vvl_app", __name__)
 FEATURES = {
     "demo_engine": True,
     "local_inference": True,
-    "api_inference": False,
+    "api_inference": True,
     "engine_install": True,
     "model_download": True,
     "enrichment_elevation": True,
@@ -31,7 +31,6 @@ FEATURES = {
 }
 
 FEATURE_NOTES = {
-    "api_inference": API_UNAVAILABLE_REASON,
     "enrichment_wfo": WFO_UNAVAILABLE_REASON,
 }
 

@@ -398,8 +398,120 @@ def model_max_context(models_dir: str, build) -> int | None:
 
 # ------------------------------------------------------------------ describe --
 
+OPENROUTER_MAX_TOKENS = {
+    "reasoning_off": {"standard": {"ocr": 8192, "parse": 8192}, "long": {"ocr": 16384, "parse": 16384}},
+    "reasoning_on": {"standard": {"ocr": 16384, "parse": 16384}, "long": {"ocr": 32768, "parse": 32768}},
+}
+OPENROUTER_STRENGTH_LEVELS = ("low", "medium", "high")
+
+
+def _openrouter_model(model_id: str, model: dict | None = None) -> dict | None:
+    if model is not None:
+        return model
+    from vvl import openrouter
+
+    if not openrouter.is_openrouter_id(model_id):
+        return None
+    return openrouter.catalog.find(openrouter.slug_of(model_id))
+
+
+def _openrouter_strength(chosen: dict) -> str:
+    strength = chosen.get("strength")
+    if strength in OPENROUTER_STRENGTH_LEVELS:
+        return strength
+    if strength == "xhigh":
+        return "high"
+    return "low"
+
+
+def openrouter_max_tokens(step: str, output_length: str, reasoning: str | None, model: dict | None = None) -> int:
+    block = OPENROUTER_MAX_TOKENS["reasoning_on" if reasoning == "on" else "reasoning_off"]
+    row = block.get(output_length) or block["standard"]
+    limit = int(row.get(step) or 8192)
+    model_limit = (model or {}).get("max_output_tokens")
+    if model_limit:
+        limit = min(limit, int(model_limit))
+    return limit
+
+
+def openrouter_step_request(model_id: str, step: str, settings: dict, model: dict | None = None) -> dict:
+    """What one OpenRouter OCR or parsing request sends from the user's generation choices."""
+    from vvl import openrouter
+
+    model = _openrouter_model(model_id, model)
+    chosen = choices(settings)[step]
+    supports_reasoning = bool((model or {}).get("reasoning"))
+    reasoning = ("on" if chosen.get("reasoning") == "on" else "off") if supports_reasoning else None
+    strength = _openrouter_strength(chosen) if reasoning == "on" else ("none" if reasoning == "off" else None)
+    max_tok = openrouter_max_tokens(step, chosen.get("output_length", "standard"), reasoning, model)
+    extra_body: dict = {}
+    if reasoning == "on":
+        extra_body["reasoning"] = {"effort": strength, "exclude": True}
+    elif reasoning == "off":
+        extra_body["reasoning"] = {"effort": "none", "exclude": True}
+    image_detail = None
+    if step == "ocr" and (model is None or model.get("vision")):
+        if chosen.get("image_detail") == "high":
+            image_detail = "high"
+    provider: dict = {}
+    if openrouter.settings_block(settings).get("private_only"):
+        provider["zdr"] = True
+    return {
+        "max_tokens": max_tok,
+        "extra_body": extra_body,
+        "reasoning": reasoning,
+        "strength": strength,
+        "image_detail": image_detail,
+        "provider": provider,
+    }
+
+
+def _describe_openrouter_step(model_id: str, step: str, settings: dict, model: dict | None = None) -> dict:
+    model = _openrouter_model(model_id, model)
+    chosen = choices(settings)[step]
+    req = openrouter_step_request(model_id, step, settings, model)
+    reasoning = req["reasoning"]
+    controls: dict = {}
+    if reasoning is not None:
+        controls["reasoning"] = {
+            "options": ["off", "on"],
+            "model_default": "off",
+            "can_turn_off": True,
+            "literal": {
+                "off": {"request": {"reasoning": {"effort": "none", "exclude": True}}},
+                "on": {"request": {"reasoning": {"effort": "{strength}", "exclude": True}}},
+            },
+            "note": "Falls back to minimal/low if the model cannot turn reasoning fully off.",
+        }
+        controls["strength"] = {"options": list(OPENROUTER_STRENGTH_LEVELS), "default": "low"}
+    controls["output_length"] = {
+        "options": ["standard", "long"],
+        "max_tokens": {length: openrouter_max_tokens(step, length, reasoning, model)
+                       for length in ("standard", "long")},
+    }
+    if step == "ocr" and (model is None or model.get("vision")):
+        controls["image_detail"] = {
+            "options": ["standard", "high"],
+            "needs_engine_restart": False,
+        }
+    sent: dict = {"max_tokens": req["max_tokens"]}
+    sent.update(req["extra_body"])
+    if req["image_detail"]:
+        sent["image_detail"] = req["image_detail"]
+    if req["provider"]:
+        sent["provider"] = dict(req["provider"])
+    values = dict(chosen)
+    if reasoning == "on":
+        values["strength"] = req["strength"]
+    return {"controls": controls, "values": values, "sent": sent}
+
+
 def describe_step(model_id: str, step: str, settings: dict, registry=None) -> dict:
     """The controls one model offers for one step, and what the current choice sends."""
+    from vvl import openrouter
+
+    if openrouter.is_openrouter_id(model_id):
+        return _describe_openrouter_step(model_id, step, settings)
     data = load()
     entry = entry_for(model_id, data, registry)
     chosen = choices(settings)[step]

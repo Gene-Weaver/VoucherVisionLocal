@@ -15,8 +15,8 @@ import { el, icon, replace } from '../dom.js';
 
 const STEPS = ['ocr', 'parse'];
 const STEP_NAME = { ocr: 'OCR', parse: 'Parsing' };
+const LEVEL_ORDER = ['low', 'medium', 'high', 'xhigh'];
 const LEVEL_LABEL = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high' };
-const LEVEL_NOTE = { low: 'fastest', high: 'default', xhigh: 'slowest' };
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const fmtK = (n) => (n >= 1024 && n % 1024 === 0 ? `${n / 1024}K` : fmt(n));
 const listNames = (names) => (names.length <= 1 ? names.join('')
@@ -27,7 +27,7 @@ const listNames = (names) => (names.length <= 1 ? names.join('')
  * The row is appended to the end of each card.
  */
 export function mountGenSettings(cards) {
-    const state = { data: null, saving: false, pop: null }; // pop: { step, name } of the open menu
+    const state = { data: null, saving: false, pending: null, pop: null }; // pop: { step, name } of the open menu
     const rows = {};
     for (const step of STEPS) {
         rows[step] = el('div', { class: 'gen-row', role: 'group', 'aria-label': `${STEP_NAME[step]} model settings`, hidden: true });
@@ -59,16 +59,39 @@ export function mountGenSettings(cards) {
 
     const isOpen = (step, name) => !!(state.pop && state.pop.step === step && state.pop.name === name);
 
+    function mergePatch(target, patch) {
+        const out = target ? { ...target } : {};
+        for (const [k, v] of Object.entries(patch || {})) {
+            if (v && typeof v === 'object' && !Array.isArray(v)) out[k] = { ...(out[k] || {}), ...v };
+            else out[k] = v;
+        }
+        return out;
+    }
+
     // Controls stay enabled while saving (disabling them would drop keyboard
-    // focus); a second change waits until the first is saved.
+    // focus); rapid clicks merge into one queued follow-up save instead of dropping.
     async function save(body) {
-        if (state.saving) return;
+        if (state.saving) {
+            state.pending = mergePatch(state.pending, body);
+            return;
+        }
         state.saving = true;
         for (const step of STEPS) rows[step].setAttribute('aria-busy', 'true');
+        let next = body;
         try {
-            state.data = await api.put('/v1/generation', body);
-        } catch (err) {
-            toastError(err, 'The setting was not saved');
+            while (next) {
+                const sending = next;
+                next = null;
+                try {
+                    state.data = await api.put('/v1/generation', sending);
+                } catch (err) {
+                    toastError(err, 'The setting was not saved');
+                }
+                if (state.pending) {
+                    next = state.pending;
+                    state.pending = null;
+                }
+            }
         } finally {
             state.saving = false;
             for (const step of STEPS) rows[step].removeAttribute('aria-busy');
@@ -93,7 +116,10 @@ export function mountGenSettings(cards) {
             : 'Allow longer replies.';
 
         const withDetail = models.find((m) => m.controls.image_detail);
-        const detail = withDetail ? 'Higher image resolution for fine print. Slower; restarts engine.' : '';
+        const restarts = models.some((m) => m.controls.image_detail && m.controls.image_detail.needs_engine_restart);
+        const detail = withDetail
+            ? (restarts ? 'Higher image resolution for fine print. Slower; restarts engine.' : 'Higher image resolution for fine print. Slower.')
+            : '';
 
         const context = `Memory window per request. Larger uses more GPU memory. ${ctx.map((c) => (ctx.length > 1 ? `${c.label}: ` : '') + contextNote(c)).join(' ')}`;
         return { reasoning, strength, output, detail, context };
@@ -119,15 +145,34 @@ export function mountGenSettings(cards) {
 
     function strengthMenu(step, block, tip) {
         const v = block.values || {};
-        const levels = (block.models.find((m) => m.controls.strength) || {}).controls.strength.options;
-        const current = levels.includes(v.strength) ? v.strength : levels[levels.length - 1];
+        const seen = new Set();
+        let defaultLevel = null;
+        for (const m of block.models) {
+            const s = m.controls && m.controls.strength;
+            if (s && Array.isArray(s.options)) {
+                for (const opt of s.options) seen.add(opt);
+                if (!defaultLevel && s.default) defaultLevel = s.default;
+            }
+        }
+        const levels = [
+            ...LEVEL_ORDER.filter((l) => seen.has(l)),
+            ...[...seen].filter((l) => !LEVEL_ORDER.includes(l)),
+        ];
+        const fallback = defaultLevel && levels.includes(defaultLevel) ? defaultLevel : levels[levels.length - 1];
+        const current = levels.includes(v.strength) ? v.strength : (v.strength === 'xhigh' && levels.includes('high') ? 'high' : fallback);
+        const noteFor = (level) => {
+            if (level === defaultLevel) return 'default';
+            if (level === levels[0]) return 'fastest';
+            if (level === levels[levels.length - 1]) return 'slowest';
+            return '';
+        };
         const open = isOpen(step, 'strength');
         const menu = open ? el('div', { class: 'gen-pop gen-menu', role: 'menu', 'aria-label': 'Reasoning strength' },
             levels.map((level) => el('button', {
                 type: 'button', role: 'menuitemradio', class: ['gen-menu-item', level === current ? 'is-on' : ''],
                 'aria-checked': level === current ? 'true' : 'false', 'data-fk': `${step}-level-${level}`,
                 onclick: () => { state.pop = null; if (level !== current) save({ [step]: { strength: level } }); else render(); },
-            }, LEVEL_LABEL[level] || level, el('span', { class: 'gen-menu-sub' }, LEVEL_NOTE[level] || '')))) : null;
+            }, LEVEL_LABEL[level] || level, el('span', { class: 'gen-menu-sub' }, noteFor(level))))) : null;
         return el('span', { class: 'gen-pop-root' },
             el('button', {
                 type: 'button', class: 'gen-chip is-on', 'aria-haspopup': 'menu', 'aria-expanded': open ? 'true' : 'false',

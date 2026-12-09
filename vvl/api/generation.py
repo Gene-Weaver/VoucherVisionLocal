@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify
 
-from vvl import generation, settings
+from vvl import generation, openrouter, settings
 from vvl.api.common import json_body, local_registry, runtime, settings_file
 from vvl.errors import ApiError
 
@@ -18,8 +18,14 @@ bp = Blueprint("vvl_generation", __name__)
 
 
 def _label(registry, model_id: str) -> str:
-    found = registry.find_build(model_id.split(":", 1)[1]) if model_id.startswith("local:") else None
-    return found[1].label if found else model_id
+    if model_id.startswith("local:"):
+        found = registry.find_build(model_id.split(":", 1)[1])
+        return found[1].label if found else model_id
+    if openrouter.is_openrouter_id(model_id):
+        slug = openrouter.slug_of(model_id)
+        model = openrouter.catalog.find(slug)
+        return (model or {}).get("name") or (model or {}).get("full_name") or slug
+    return model_id
 
 
 def _context_entry(registry, rt, current: dict, model_id: str) -> dict:
@@ -43,13 +49,17 @@ def _context_entry(registry, rt, current: dict, model_id: str) -> dict:
     return entry
 
 
+def _supported_model(model_id) -> bool:
+    return isinstance(model_id, str) and (model_id.startswith("local:") or openrouter.is_openrouter_id(model_id))
+
+
 def payload() -> dict:
     rt = runtime()
     registry = local_registry()
     current = settings.load(settings_file())
     sel = current.get("selection") or {}
-    steps = {"ocr": [m for m in (sel.get("ocr") or []) if isinstance(m, str) and m.startswith("local:")],
-             "parse": [m for m in [sel.get("parse")] if isinstance(m, str) and m.startswith("local:")]}
+    steps = {"ocr": [m for m in (sel.get("ocr") or []) if _supported_model(m)],
+             "parse": [m for m in [sel.get("parse")] if _supported_model(m)]}
     chosen = generation.choices(current)
     out = {}
     for step, model_ids in steps.items():
@@ -62,7 +72,7 @@ def payload() -> dict:
         out[step] = {"models": models, "values": chosen[step], "applicable": applicable}
     context_ids = []
     for model_id in steps["ocr"] + steps["parse"]:
-        if model_id not in context_ids:
+        if model_id.startswith("local:") and model_id not in context_ids:
             context_ids.append(model_id)
     out["context"] = {"min": generation.CONTEXT_MIN,
                       "models": [_context_entry(registry, rt, current, m) for m in context_ids]}
