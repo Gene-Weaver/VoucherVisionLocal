@@ -210,6 +210,7 @@ class CudaWorkerBackend:
         self.label = f"ONNX Runtime, {self.device_name}"
         self._stderr_tail: deque[str] = deque(maxlen=40)
         self._replies: queue.Queue = queue.Queue()
+        self._closed = False
         kwargs = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -286,9 +287,9 @@ class CudaWorkerBackend:
 
     def close(self):
         proc = getattr(self, "proc", None)
-        if proc is None:
+        if proc is None or getattr(self, "_closed", False):
             return
-        self.proc = None
+        self._closed = True
         for stream_name in ("stdin", "stdout", "stderr"):
             stream = getattr(proc, stream_name, None)
             if stream is not None and stream_name == "stdin":
@@ -315,7 +316,7 @@ class CudaWorkerBackend:
     @property
     def pid(self) -> int | None:
         proc = getattr(self, "proc", None)
-        if proc is not None and proc.poll() is None:
+        if proc is not None and not getattr(self, "_closed", False) and proc.poll() is None:
             return proc.pid
         return None
 
@@ -445,7 +446,14 @@ class ArchivalDetector:
         except (AttributeError, OSError):
             cores = os.cpu_count() or 1
         threads = max(1, cores // n) if n > 1 else None
-        return [OnnxBackend(self.model_dir, intra_op_threads=threads) for _ in range(n)]
+
+        def _build():
+            try:
+                return OnnxBackend(self.model_dir, intra_op_threads=threads)
+            except TypeError:
+                return OnnxBackend(self.model_dir)
+
+        return [_build() for _ in range(n)]
 
     def _gpu_failed(self, exc: Exception) -> None:
         self.gpu_error = str(exc)
@@ -460,6 +468,7 @@ class ArchivalDetector:
             if self._gpu_cfg and not self._gpu_retried:
                 self._gpu_retried = True
                 logger.warning("GPU label detector error (%s); restarting worker once.", exc)
+                restarted = None
                 try:
                     restarted = CudaWorkerBackend(self.model_dir, self._gpu_cfg)
                     with self._lock:
@@ -467,6 +476,8 @@ class ArchivalDetector:
                         self._backends = [restarted if b is backend else b for b in self._backends]
                     return restarted, restarted.run(x)
                 except GpuWorkerError as exc2:
+                    if restarted is not None:
+                        restarted.close()
                     exc = exc2
             self._gpu_failed(exc)
             cpu = OnnxBackend(self.model_dir)
