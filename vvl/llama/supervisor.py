@@ -157,6 +157,7 @@ class LogBuffer:
         self._lock = threading.Lock()
         self._secrets: list[str] = []
         self._file_logger: logging.Logger | None = None
+        self._closed = False
 
     def set_secret(self, value: str | None) -> None:
         """Redact `value` from everything logged from now on (several engines may
@@ -166,7 +167,9 @@ class LogBuffer:
         with self._lock:
             self._secrets = ([s for s in self._secrets if s != value] + [value])[-32:]
 
-    def _file(self) -> logging.Logger | None:
+    def _file_locked(self) -> logging.Logger | None:
+        if self._closed:
+            return None
         if self._file_logger is not None:
             return self._file_logger
         try:
@@ -191,7 +194,7 @@ class LogBuffer:
                     text = text.replace(secret, "[redacted]")
             self._seq += 1
             self._lines.append({"seq": self._seq, "ts": _now_iso(), "text": text, "unit": unit})
-        file_logger = self._file()
+            file_logger = self._file_locked()
         if file_logger is not None:
             try:
                 file_logger.info("%s", text)
@@ -219,7 +222,9 @@ class LogBuffer:
                 "next": nxt}
 
     def close(self) -> None:
-        file_logger, self._file_logger = self._file_logger, None
+        with self._lock:
+            self._closed = True
+            file_logger, self._file_logger = self._file_logger, None
         if file_logger is not None:
             for handler in list(file_logger.handlers):
                 try:
@@ -536,11 +541,12 @@ class EngineSupervisor:
                 self._cond.notify_all()
         return self.status()
 
-    def _terminate(self, proc: _EngineProcess) -> None:
+    def _terminate(self, proc: _EngineProcess, *, term_timeout: float | None = None) -> None:
         proc.stop_requested = True
         self._log(f"[vvl] stopping llama-server (pid {proc.pid})")
         launcher = self._launcher
-        how = procutil.terminate_tree(proc.popen, term_timeout=self.stop_timeout,
+        how = procutil.terminate_tree(proc.popen,
+                                      term_timeout=self.stop_timeout if term_timeout is None else term_timeout,
                                       windows_job=launcher.windows_job(proc.pid) if launcher else None)
         proc.exited.wait(5)
         if launcher is not None:
@@ -594,7 +600,7 @@ class EngineSupervisor:
                     install["server_path"], model=str(file_path(models_dir, build, model_file)),
                     mmproj=str(file_path(models_dir, build, mmproj_file)) if mmproj_file else None,
                     port=port, alias=alias, context_total=context_size * parallel, parallel=parallel,
-                    backend=backend, infer=infer)
+                    backend=backend, infer=infer, gpu_devices=gpu_devices)
                 env = engine_env(Path(install["bin_dir_path"]))
                 env["LLAMA_API_KEY"] = api_key
                 env.update(device_env(backend, gpu_devices, report=self._last_report,
@@ -801,18 +807,17 @@ class EngineSupervisor:
         deadline = time.monotonic() + timeout
         with self._cond:
             try:
-                self._wait_for_lease(model_id, timeout, deadline)
+                proc = self._wait_for_lease(model_id, timeout, deadline)
             except BaseException:
                 # A waiter that gives up must not leave its switch request behind.
                 if self._switch_to == model_id:
                     self._switch_to = None
                     self._cond.notify_all()
                 raise
-        proc = self._proc
-        handle = EngineHandle(base_url=proc.base_url + "/v1", api_key=proc.api_key, model_name=proc.alias,
-                              model_id=model_id, settings=proc.settings, context_size=proc.context_size)
         acquired = False
         try:
+            handle = EngineHandle(base_url=proc.base_url + "/v1", api_key=proc.api_key, model_name=proc.alias,
+                                  model_id=model_id, settings=proc.settings, context_size=proc.context_size)
             acquired = proc.slots.acquire(timeout=float(proc.settings.get("request_timeout_seconds") or 900))
             if not acquired:
                 raise EngineNotReady("All engine slots stayed busy.")
@@ -821,12 +826,12 @@ class EngineSupervisor:
             if acquired:
                 proc.slots.release()
             with self._cond:
-                self._leases -= 1
+                self._leases = max(0, self._leases - 1)
                 self._last_used = time.monotonic()
                 self._cond.notify_all()
 
-    def _wait_for_lease(self, model_id: str, timeout: float, deadline: float) -> None:
-        """Under the lock: wait until the engine serves `model_id`, then count a lease."""
+    def _wait_for_lease(self, model_id: str, timeout: float, deadline: float) -> _EngineProcess:
+        """Under the lock: wait until the engine serves `model_id`, count a lease, and return `_proc`."""
         my_attempt = None
         while True:
             if self._closed:
@@ -836,7 +841,7 @@ class EngineSupervisor:
             state = self._state
             if state == "ready" and alive and self._model_id == model_id and self._switch_to in (None, model_id):
                 self._leases += 1
-                return
+                return proc
             if my_attempt is not None and self._attempt == my_attempt and state == "error":
                 err = self._last_error or {}
                 raise EngineNotReady(err.get("message") or "The engine could not be started.",
@@ -894,11 +899,25 @@ class EngineSupervisor:
         with self._cond:
             idle = (self._state == "ready" and self._leases == 0 and self._switch_to is None
                     and time.monotonic() - self._last_used >= minutes * 60)
-        if idle:
-            self._log(f"[vvl] no requests for {minutes} min; stopping the engine to free memory")
-            self.stop()
-            return True
-        return False
+            if not idle:
+                return False
+            # Transition atomically under self._cond so no new lease can slip in before stop().
+            self._attempt += 1
+            attempt = self._attempt
+            proc = self._proc
+            self._switch_to = None
+            self._state = "stopping"
+            self._cond.notify_all()
+        self._log(f"[vvl] no requests for {minutes} min; stopping the engine to free memory")
+        if proc is not None and not proc.exited.is_set():
+            self._terminate(proc)
+        with self._cond:
+            if attempt == self._attempt:
+                self._proc = None
+                self._state = "stopped"
+                self._model_id = None
+                self._cond.notify_all()
+        return True
 
     # -- pidfile and reaper ------------------------------------------------------
 
@@ -974,9 +993,18 @@ class EngineSupervisor:
     def shutdown(self, timeout: float = 15.0) -> None:
         with self._cond:
             self._closed = True
+            self._attempt += 1
+            proc = self._proc
+            self._switch_to = None
+            self._state = "stopping" if (proc is not None and not proc.exited.is_set()) else "stopped"
             self._cond.notify_all()
-        if self.is_running():
-            self.stop()
+        if proc is not None and not proc.exited.is_set():
+            self._terminate(proc, term_timeout=min(self.stop_timeout, max(1.0, float(timeout) * 0.6)))
+        with self._cond:
+            self._proc = None
+            self._state = "stopped"
+            self._model_id = None
+            self._cond.notify_all()
         if self._owns_logs:
             self.logs.close()
 
@@ -984,7 +1012,7 @@ class EngineSupervisor:
 # --------------------------------------------------------------- helpers --
 
 def build_command(server: str, *, model: str, mmproj: str | None, port: int, alias: str, context_total: int,
-                  parallel: int, backend: str, infer: dict) -> list[str]:
+                  parallel: int, backend: str, infer: dict, gpu_devices: list[int] | None = None) -> list[str]:
     """llama-server argv (flags checked against b12359's --help; see the module docstring)."""
     argv = [
         server,
@@ -1004,7 +1032,7 @@ def build_command(server: str, *, model: str, mmproj: str | None, port: int, ali
         "--log-colors", "off",
         "--timeout", str(int(infer.get("request_timeout_seconds") or 900)),
     ]
-    if backend == "cpu":
+    if backend == "cpu" or gpu_devices == []:
         argv += ["--n-gpu-layers", "0"]
     if mmproj:
         argv += ["--mmproj", mmproj]
@@ -1056,8 +1084,16 @@ def device_env(backend: str, gpu_devices: list[int] | None, *, report: dict | No
     if gpu_devices is None:
         return {}
     if backend == "cuda":
+        if not gpu_devices:
+            return {"CUDA_VISIBLE_DEVICES": "-1"}
+        by_index = {g["index"]: g for g in (report or {}).get("gpus") or []
+                    if isinstance(g, dict) and isinstance(g.get("index"), int)}
+        mapped = []
+        for i in gpu_devices:
+            nv = ((by_index.get(i) or {}).get("details") or {}).get("nvidia_index")
+            mapped.append(str(nv if isinstance(nv, int) else i))
         # CUDA_DEVICE_ORDER=PCI_BUS_ID (engine_env) makes these nvidia-smi indexes.
-        return {"CUDA_VISIBLE_DEVICES": ",".join(str(i) for i in gpu_devices) if gpu_devices else "-1"}
+        return {"CUDA_VISIBLE_DEVICES": ",".join(mapped)}
     if backend == "vulkan" and gpu_devices:
         return {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in vulkan_indexes(gpu_devices, report, devices))}
     return {}

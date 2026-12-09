@@ -151,9 +151,12 @@ def engine_env(bin_dir: Path, base: dict | None = None) -> dict:
 
 def run_command(argv: list[str], *, env: dict, timeout: float, cwd: str | None = None) -> tuple[int | None, str]:
     """(exit code or None on timeout, combined output)."""
+    kwargs: dict = {}
+    if platform.system() == "Windows":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                              env=env, timeout=timeout, cwd=cwd, check=False)
+                              env=env, timeout=timeout, cwd=cwd, check=False, **kwargs)
         return proc.returncode, proc.stdout.decode("utf-8", "replace")
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else ""

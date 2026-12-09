@@ -76,6 +76,8 @@ class EnginePool:
         self._active: dict[str, int] = {}             # requests in progress, per model
         self._unit_load: dict[int, int] = {}          # requests handed to each engine
         self._switch_to: str | None = None
+        self._switch_waiters: dict[str, int] = {}
+        self._reconciling = False
         self._layout: Layout | None = None
         self._launch: dict[str, dict] = {}            # model id -> {"context_size", "infer", "signature"}
         self._closed = False
@@ -123,7 +125,8 @@ class EnginePool:
             return Rules()
         return Rules(fixed_slots=max(1, int(parallel)))
 
-    def _need(self, model_id: str, roles: tuple[str, ...], settings_now: dict) -> ModelNeed | None:
+    def _need(self, model_id: str, roles: tuple[str, ...], settings_now: dict, *,
+              free: dict[int, int] | None = None, persist: bool = True) -> ModelNeed | None:
         """Memory need of an installed local model, or None when it cannot be started."""
         if not isinstance(model_id, str) or not model_id.startswith("local:"):
             return None
@@ -144,12 +147,34 @@ class EnginePool:
         except Exception:  # noqa: BLE001
             per_token = infer.get("kv_bytes_per_token") or 160 * 1024
         base = int(sum(f.size_bytes for f in build.files) + DEFAULT_RUNTIME_MARGIN)
-        launch = self.launch_params(model_id, family, build, infer, base, per_token)
+        launch = self.launch_params(model_id, family, build, infer, base, per_token, free=free, persist=persist)
         return ModelNeed(model_id=model_id, base_bytes=base, slot_bytes=int(launch["context_size"] * per_token),
                          roles=roles or ("ocr", "parse"), label=build.label)
 
+    def _signature_for(self, model_id: str, family, build, full: dict, registry) -> tuple:
+        from vvl import generation
+
+        infer = dict(inference_mod.settings_for(family, build))
+        image = generation.engine_params(model_id, full, registry)
+        infer.update(image)
+        model_max = generation.model_max_context(self.rt.models_dir(), build)
+        rule = generation.context_rule(model_id, full, registry, model_max=model_max,
+                                       image_max_tokens=infer.get("image_max_tokens"))
+        eng = full.get("engine") or {}
+        gpu_dev = eng.get("gpu_devices", "auto")
+        gpu_key = tuple(gpu_dev) if isinstance(gpu_dev, list) else gpu_dev
+        return (
+            rule["mode"],
+            rule["tokens"] if rule["mode"] == "fixed" else rule["needed"],
+            tuple(sorted(image.items())),
+            eng.get("parallel", "auto"),
+            gpu_key,
+            eng.get("variant", "auto"),
+        )
+
     def launch_params(self, model_id: str, family, build, infer: dict | None = None, base: int | None = None,
-                      per_token: int | None = None) -> dict:
+                      per_token: int | None = None, *, free: dict[int, int] | None = None,
+                      persist: bool = True) -> dict:
         """Context window and image limits an engine for `model_id` starts with.
 
         From the user's choices (vvl/generation.py): a fixed size, the smallest
@@ -173,27 +198,37 @@ class EnginePool:
                                        image_max_tokens=infer.get("image_max_tokens"))
         context = rule["tokens"] or rule["needed"]
         if rule["mode"] == "auto_max":
-            context = self._largest_context(build, base, per_token, rule, model_max) or rule["needed"]
+            context = self._largest_context(build, base, per_token, rule, model_max, free=free) or rule["needed"]
+        eng = full.get("engine") or {}
+        gpu_dev = eng.get("gpu_devices", "auto")
+        gpu_key = tuple(gpu_dev) if isinstance(gpu_dev, list) else gpu_dev
         params = {
             "context_size": int(context),
             "infer": image,
             "rule": rule,
             "model_max": model_max,
-            "signature": (rule["mode"], rule["tokens"] if rule["mode"] == "fixed" else rule["needed"],
-                          tuple(sorted(image.items()))),
+            "signature": (
+                rule["mode"],
+                rule["tokens"] if rule["mode"] == "fixed" else rule["needed"],
+                tuple(sorted(image.items())),
+                eng.get("parallel", "auto"),
+                gpu_key,
+                eng.get("variant", "auto"),
+            ),
         }
-        with self._cond:
-            self._launch[model_id] = params
+        if persist:
+            with self._cond:
+                self._launch[model_id] = params
         return params
 
     def _largest_context(self, build, base: int | None, per_token: int | None, rule: dict,
-                         model_max: int | None) -> int | None:
+                         model_max: int | None, *, free: dict[int, int] | None = None) -> int | None:
         """The largest context window (one request slot) that fits on the roomiest card, or on all cards."""
         if not base or not per_token:
             return None
         install = self._install()
         backend = (install or {}).get("backend") or "cpu"
-        cards = self._cards(self._engine_settings(), backend, give_back=self._live())
+        cards = self._cards(self._engine_settings(), backend, give_back=self._live(), free=free)
         if not cards:
             return None
         best = max(c.budget_bytes for c in cards)
@@ -205,7 +240,8 @@ class EnginePool:
             tokens = min(tokens, model_max)
         return max(int(tokens), int(rule["needed"]))
 
-    def _needs(self, settings_now: dict, also: str | None = None) -> list[ModelNeed]:
+    def _needs(self, settings_now: dict, also: str | None = None, *,
+               free: dict[int, int] | None = None, persist: bool = True) -> list[ModelNeed]:
         """The working set: the selected local models, plus `also` (a model a request needs)."""
         try:
             selection = self.rt.settings().get("selection") or {}
@@ -216,7 +252,7 @@ class EnginePool:
             wanted.append((also, ("ocr", "parse")))
         needs = []
         for model_id, roles in wanted:
-            need = self._need(model_id, roles, settings_now)
+            need = self._need(model_id, roles, settings_now, free=free, persist=persist)
             if need is not None:
                 needs.append(need)
         return needs
@@ -285,12 +321,12 @@ class EnginePool:
         return [Card(i, max(0, v - CARD_RESERVE_BYTES)) for i, v in sorted(free.items())]
 
     def plan(self, active: str | None = None, *, free: dict[int, int] | None = None) -> Layout | None:
-        """The layout the pool aims for, as if nothing of ours were running yet."""
+        """The layout the pool aims for, as if nothing of ours were running yet (read-only)."""
         install = self._install()
         if install is None:
             return None
         settings_now = self._engine_settings()
-        needs = self._needs(settings_now, also=active)
+        needs = self._needs(settings_now, also=active, free=free, persist=False)
         if not needs:
             return Layout("none", [])
         backend = install.get("backend") or "cpu"
@@ -381,11 +417,18 @@ class EnginePool:
     def _stale(self, snap: dict) -> bool:
         """True when a running engine was started with settings the user has since changed."""
         model_id = snap.get("model_id")
-        found = self.rt.local_registry().find_build(model_id.split(":", 1)[1]) if model_id else None
+        if not model_id:
+            return False
+        registry = self.rt.local_registry()
+        found = registry.find_build(model_id.split(":", 1)[1])
         if not found:
             return False
-        current = self.launch_params(model_id, *found)
-        return self._unit(snap["unit"]).overrides.get("signature") != current["signature"]
+        try:
+            full = self.rt.settings()
+        except Exception:  # noqa: BLE001
+            full = {}
+        sig = self._signature_for(model_id, found[0], found[1], full, registry)
+        return self._unit(snap["unit"]).overrides.get("signature") != sig
 
     # ------------------------------------------------------------ requests --
 
@@ -405,11 +448,18 @@ class EnginePool:
                 self._cond.notify_all()
 
     def _acquire(self, model_id: str, timeout: float, deadline: float) -> EngineSupervisor:
+        waiting_switch = False
         with self._cond:
             try:
                 while True:
                     if self._closed:
                         raise EngineNotReady("VoucherVisionLocal is shutting down.")
+                    if self._reconciling:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise EngineNotReady(f"The engine did not become ready within {int(timeout)} seconds.")
+                        self._cond.wait(min(remaining, 0.5))
+                        continue
                     if self._switch_to in (None, model_id):
                         serving = [s for s in self._live() if s["model_id"] == model_id
                                    and not self._stale(s)]
@@ -422,33 +472,62 @@ class EnginePool:
                                 return (self._unit_load.get(snap["unit"], 0) + 1) / slots
 
                             best = min(serving, key=lambda s: (load(s), s["state"] != "ready", s["unit"]))
-                            if self._switch_to == model_id:
+                            if waiting_switch:
+                                self._switch_waiters[model_id] = max(0, self._switch_waiters.get(model_id, 1) - 1)
+                                waiting_switch = False
+                            if self._switch_to == model_id and self._switch_waiters.get(model_id, 0) == 0:
                                 self._switch_to = None
                             self._unit_load[best["unit"]] = self._unit_load.get(best["unit"], 0) + 1
                             self._active[model_id] = self._active.get(model_id, 0) + 1
                             self._cond.notify_all()
                             return self._unit(best["unit"])
-                        to_start, to_stop, layout = self._changes(model_id)
+                        # Compute changes and run stops/starts outside self._cond so status()/metrics/lease-release never block.
+                        self._reconciling = True
+                        self._cond.release()
+                        try:
+                            to_start, to_stop, layout = self._changes(model_id)
+                        except BaseException:
+                            self._cond.acquire()
+                            self._reconciling = False
+                            self._cond.notify_all()
+                            raise
+                        self._cond.acquire()
+                        if self._closed:
+                            self._reconciling = False
+                            self._cond.notify_all()
+                            raise EngineNotReady("VoucherVisionLocal is shutting down.")
                         busy = any(self._active.get(s["model_id"], 0) > 0 for s in to_stop)
                         if busy:
-                            # Other models are mid-request: switch once they finish.
+                            self._reconciling = False
                             self._switch_to = model_id
+                            if not waiting_switch:
+                                self._switch_waiters[model_id] = self._switch_waiters.get(model_id, 0) + 1
+                                waiting_switch = True
+                            self._cond.notify_all()
                         else:
                             self._layout = layout
-                            self._stop_units(to_stop)
+                            self._cond.release()
                             try:
-                                started = self._start_units(to_start)
-                            except SupervisorError as exc:
-                                raise EngineNotReady(exc.message, {"code": exc.code}) from None
-                            if not started:
-                                raise EngineNotReady("The engine could not be started for this model.")
+                                self._stop_units(to_stop)
+                                try:
+                                    started = self._start_units(to_start)
+                                except SupervisorError as exc:
+                                    raise EngineNotReady(exc.message, {"code": exc.code}) from None
+                                if not started:
+                                    raise EngineNotReady("The engine could not be started for this model.")
+                            finally:
+                                self._cond.acquire()
+                                self._reconciling = False
+                                self._cond.notify_all()
                             continue
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise EngineNotReady(f"The engine did not become ready within {int(timeout)} seconds.")
                     self._cond.wait(min(remaining, 1.0))
             except BaseException:
-                if self._switch_to == model_id:
+                if waiting_switch:
+                    self._switch_waiters[model_id] = max(0, self._switch_waiters.get(model_id, 1) - 1)
+                if self._switch_to == model_id and self._switch_waiters.get(model_id, 0) == 0:
                     self._switch_to = None
                     self._cond.notify_all()
                 raise
@@ -461,12 +540,25 @@ class EnginePool:
         with self._cond:
             if self._closed:
                 raise SupervisorError("ENGINE_NOT_READY", "VoucherVisionLocal is shutting down.", status=503)
-            if not any(s["model_id"] == model_id for s in self._live()):
-                to_start, to_stop, layout = self._changes(model_id)
+            while self._reconciling:
+                self._cond.wait(0.5)
+            if self._closed:
+                raise SupervisorError("ENGINE_NOT_READY", "VoucherVisionLocal is shutting down.", status=503)
+            if any(s["model_id"] == model_id and not self._stale(s) for s in self._live()):
+                return self.status()
+            self._reconciling = True
+        try:
+            to_start, to_stop, layout = self._changes(model_id)
+            with self._cond:
                 self._layout = layout
                 self._switch_to = None
-                self._stop_units(to_stop)
-                self._start_units(to_start)
+                self._switch_waiters.clear()
+            self._stop_units(to_stop)
+            self._start_units(to_start)
+        finally:
+            with self._cond:
+                self._reconciling = False
+                self._cond.notify_all()
         return self.status()
 
     def stop(self) -> dict:
@@ -594,9 +686,16 @@ class EnginePool:
         return stopped
 
     def reap_stale(self) -> str:
-        """Clean up engines a crashed VoucherVisionLocal left behind."""
+        """Clean up engines a crashed VoucherVisionLocal left behind (without pre-creating unused units)."""
+        from vvl import paths
+        from vvl.llama.supervisor import PIDFILE_NAME
+
+        run_dir = paths.home() / "run"
         results = []
         for number in range(MAX_UNITS):
+            name = PIDFILE_NAME if number == 0 else PIDFILE_NAME.replace(".pid.json", f"-{number}.pid.json")
+            if not (run_dir / name).exists():
+                continue
             try:
                 results.append(self._unit(number).reap_stale())
             except Exception:  # noqa: BLE001

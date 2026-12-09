@@ -127,10 +127,23 @@ class _WindowsJob:
             raise OSError(self._ctypes.get_last_error(), "AssignProcessToJobObject failed")
 
     def terminate(self) -> None:
+        if not self.handle:
+            return
         try:
             self._kernel32.TerminateJobObject(self.handle, 1)
         except Exception:  # noqa: BLE001
             pass
+
+    def close(self) -> None:
+        handle, self.handle = getattr(self, "handle", None), None
+        if handle:
+            try:
+                self._kernel32.CloseHandle(handle)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __del__(self):
+        self.close()
 
 
 # ---------------------------------------------------------------- launcher --
@@ -193,7 +206,9 @@ class Launcher:
         return self.run(_spawn)
 
     def release(self, pid: int) -> None:
-        self._windows_jobs.pop(pid, None)
+        job = self._windows_jobs.pop(pid, None)
+        if job is not None:
+            job.close()
 
     def windows_job(self, pid: int):
         return self._windows_jobs.get(pid)

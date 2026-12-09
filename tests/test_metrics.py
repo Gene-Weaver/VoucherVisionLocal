@@ -222,8 +222,16 @@ def test_build_gpus_attributes_engine_memory():
     g0, g1 = gpus
     assert g0["engine_bytes"] == 0 and g0["other_bytes"] == 2883 * MiB and g0["util_percent"] == 11.0
     assert g1["engine_bytes"] == 38000 * MiB and g1["other_bytes"] == (40026 - 38000) * MiB
-    assert g1["vram_total_bytes"] == 49140 * MiB and g1["vram_free_bytes"] == (49140 - 40026) * MiB
+    assert g1["vram_total_bytes"] == 49140 * MiB and g1["vram_free_bytes"] == 8514 * MiB
     assert g1["temperature_c"] == 71.0 and g1["memory_source"] == "nvidia-smi"
+
+
+def test_build_gpus_empty_compute_apps_keeps_engine_bytes_unknown():
+    # WDDM / WSL2 / Vulkan can return empty compute-apps even while the engine runs on GPU 1.
+    sample = make_sampler(FakeSmi(apps="")).sample()
+    gpus = live.build_gpus(load_report(), sample, engine_pids=[4242], engine_gpu_devices=[1])
+    assert gpus[0]["engine_bytes"] == 0
+    assert gpus[1]["engine_bytes"] is None and gpus[1]["other_bytes"] is None
 
 
 def test_build_gpus_no_engine():

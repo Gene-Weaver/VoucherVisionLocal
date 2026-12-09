@@ -151,6 +151,9 @@ class LiveSampler:
         self._cpu_started = False
         self._nvidia_retry_at = 0.0
         self._nvidia_state = "unknown"
+        self._nvidia_exe: str | None = None
+        self._nvidia_exe_checked = False
+        self._amd_present: bool | None = None
         self._start_cpu()
 
     # -- psutil ----------------------------------------------------------
@@ -204,9 +207,13 @@ class LiveSampler:
         now = self._clock()
         if now < self._nvidia_retry_at:
             return out
-        exe = self._find_tool("nvidia-smi", gpu_nvidia.candidates(self._system, os.environ))
+        if not self._nvidia_exe_checked:
+            self._nvidia_exe = self._find_tool("nvidia-smi", gpu_nvidia.candidates(self._system, os.environ))
+            self._nvidia_exe_checked = True
+        exe = self._nvidia_exe
         if not exe:
             self._nvidia_state, self._nvidia_retry_at = "not_found", now + NVIDIA_MISSING_RETRY_S
+            self._nvidia_exe_checked = False
             out["state"] = "not_found"
             return out
         res = self._run([exe, "--query-gpu=" + ",".join(GPU_FIELDS), "--format=csv,noheader,nounits"],
@@ -234,9 +241,11 @@ class LiveSampler:
             sample["nvidia"] = self._nvidia()
         except Exception:  # noqa: BLE001
             sample["nvidia"]["state"] = "error"
-        if self._system == "Linux":
+        if self._system == "Linux" and self._amd_present is not False:
             try:
                 sample["amd"] = read_amd_sysfs(self._sys_root)
+                if self._amd_present is None:
+                    self._amd_present = bool(sample["amd"])
             except Exception:  # noqa: BLE001
                 sample["amd"] = {}
         return sample
@@ -328,6 +337,7 @@ def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_
         engine_bytes = None if engine_here else 0
 
         row = None
+        row_free = None
         if entry["vendor"] == "nvidia":
             row = by_uuid.get(details.get("uuid")) or by_nv_index.get(details.get("nvidia_index"))
         if row is not None:
@@ -335,11 +345,14 @@ def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_
             entry["temperature_c"] = row["temperature_c"]
             total = row["vram_total_bytes"] if row["vram_total_bytes"] is not None else total
             used = row["vram_used_bytes"]
+            row_free = row.get("vram_free_bytes")
             entry["memory_source"] = "nvidia-smi" if used is not None else None
             if pids and apps is not None:
                 mine = [a for a in apps if a["pid"] in pids and a.get("gpu_uuid") == row.get("uuid")]
-                if all(a["used_bytes"] is not None for a in mine):
+                if mine and all(a["used_bytes"] is not None for a in mine):
                     engine_bytes = sum(a["used_bytes"] for a in mine)
+                elif not engine_here:
+                    engine_bytes = 0
         else:
             reading = amd.get(str(details.get("pci_bus_id") or "").lower())
             if reading:
@@ -358,7 +371,7 @@ def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_
         entry["vram_total_bytes"] = total
         entry["vram_used_bytes"] = used
         if total is not None and used is not None:
-            entry["vram_free_bytes"] = max(0, total - used)
+            entry["vram_free_bytes"] = row_free if isinstance(row_free, int) else max(0, total - used)
             if engine_bytes is not None:
                 engine_bytes = min(engine_bytes, used)
                 entry["other_bytes"] = used - engine_bytes

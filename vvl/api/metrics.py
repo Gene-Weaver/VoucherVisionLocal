@@ -87,6 +87,10 @@ def metrics_payload() -> dict:
         pids = list(rt.supervisor.engine_pids())
     except Exception:  # noqa: BLE001
         pids = []
+    try:
+        pids.extend(vvl_state()["processor"].detector_pids())
+    except Exception:  # noqa: BLE001
+        pass
     gpus = live.build_gpus(report, sample, engine_pids=pids, engine_gpu_devices=status.get("gpu_devices"))
 
     try:

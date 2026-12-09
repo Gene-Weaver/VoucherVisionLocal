@@ -118,3 +118,11 @@ def test_plan_is_stable_for_small_memory_changes():
     a = plan_layout([model("m", 8)], cards(46.0, 46.0))
     b = plan_layout([model("m", 8)], cards(45.7, 46.2))
     assert summary(a) == summary(b)
+
+
+def test_metal_auto_max_does_not_exceed_budget_with_two_slots():
+    # When reasoning auto_max sizes 1 slot to fill unified memory, Metal must use 1 slot (not 2).
+    m = model("qwen", 10, slot_gb=10)
+    layout = plan_layout([m], cards(21), backend="metal")
+    assert layout.mode == "single" and layout.fits is True
+    assert layout.units[0].parallel == 1 and layout.units[0].bytes == 20 * GIB
