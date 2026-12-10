@@ -67,8 +67,11 @@ The pinned pieces move only with a release:
 
 ## Releasing (on the Mac)
 
-1. Push the commit to release; it already carries its version (see Versions).
-2. `./deploy.sh`
+1. Update `CHANGELOG.md`: add a `## [<VERSION>] - YYYY-MM-DD` section summarizing the major user-facing changes in this release (moving items out of `## [Unreleased]`).
+2. Push the commit to release; it already carries its version (see Versions).
+3. `./deploy.sh`
+
+`deploy.sh` requires a matching `## [<VERSION>]` section in `CHANGELOG.md` and includes it automatically in the GitHub release notes. The same file powers the Changelog section on the Setup page.
 
 Build from a git clone outside any synced folder (Dropbox, iCloud Drive). A
 synced `node_modules`, `desktop/build` or `.git` is shared with the other

@@ -1128,6 +1128,30 @@ table.org-table tr.is-added td { background: var(--accent-soft); }
 .setup-ready-text strong { font-size: 1.1rem; color: var(--heading); }
 .setup-ready-text span { color: var(--muted); font-size: 0.92rem; }
 
+.setup-changelog-section .step-header h3 { margin: 0; }
+.changelog-list { display: flex; flex-direction: column; gap: 10px; }
+.changelog-release {
+    background: var(--surface); border: 1px solid var(--border-soft); border-radius: 8px;
+    padding: 12px 16px;
+}
+.changelog-release.is-current { border-color: var(--local-border); }
+.changelog-release-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.changelog-version { font-weight: 700; font-size: 0.98rem; color: var(--heading); font-variant-numeric: tabular-nums; }
+.changelog-date { color: var(--muted); font-size: 0.84rem; margin-left: auto; font-variant-numeric: tabular-nums; }
+.changelog-badge {
+    font-size: 0.74rem; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+    border: 1px solid var(--border);
+}
+.changelog-badge.is-current { color: var(--local); background: var(--local-soft); border-color: var(--local-border); }
+.changelog-badge.is-upcoming { color: var(--info); background: var(--info-soft); border-color: var(--info-border); }
+.changelog-items { margin: 0; padding-left: 18px; color: var(--text); font-size: 0.9rem; line-height: 1.5; }
+.changelog-items li + li { margin-top: 4px; }
+.changelog-items code { font-size: 0.84em; }
+.changelog-older { margin-top: 10px; }
+.changelog-older > summary { cursor: pointer; color: var(--muted); font-size: 0.88rem; padding: 4px 0; user-select: none; }
+.changelog-older > summary:hover { color: var(--text); }
+.changelog-older > .changelog-list { margin-top: 8px; }
+
 @media (max-width: 760px) {
     .setup-choices { grid-template-columns: 1fr; }
     .setup-item { flex-wrap: wrap; }

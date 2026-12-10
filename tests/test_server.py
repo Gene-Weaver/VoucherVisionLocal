@@ -176,3 +176,20 @@ def test_cleanup_stale_temp_removes_old_vvl_dirs_only(vvl_env):
     assert not stale.exists()
     assert fresh.exists()
     assert unrelated.exists()
+
+
+def test_changelog_parsing_and_route(client, auth):
+    from vvl import changelog
+
+    data = changelog.load()
+    assert data["current_version"]
+    assert any(r["version"] == "0.3.1014" for r in data["releases"])
+    notes = changelog.section_markdown("0.3.1014")
+    assert notes and "Apple Silicon status bar" in notes
+    assert changelog.section_markdown("9.9.9999") is None
+
+    res = client.get("/v1/changelog", headers=auth)
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["current_version"] == data["current_version"]
+    assert len(body["releases"]) >= 5

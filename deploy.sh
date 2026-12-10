@@ -93,6 +93,17 @@ COMMIT=$(git rev-parse HEAD)
 echo "Commit: $COMMIT"
 echo ""
 
+# Extract release notes for this version from CHANGELOG.md (required for published releases).
+CHANGELOG_NOTES=""
+if [ -f CHANGELOG.md ]; then
+    CHANGELOG_NOTES=$(python3 -m vvl.changelog "$VERSION" 2>/dev/null || true)
+fi
+if [ "$SKIP_RELEASE" -ne 1 ] && [ "$SKIP_BUILDS" -ne 1 ] && [ -z "$CHANGELOG_NOTES" ]; then
+    echo "ERROR: CHANGELOG.md has no section for $VERSION."
+    echo "Add a '## [$VERSION] - $(date +%Y-%m-%d)' section to CHANGELOG.md, commit, and push first."
+    exit 1
+fi
+
 ART="desktop/build/VoucherVisionLocal-${VERSION}"
 
 # 1-3. Build app (unless --skip-builds)
@@ -277,7 +288,9 @@ ASSETS=(
     "desktop/build/latest-linux.yml"
 )
 
-NOTES=$(cat <<EOF
+DOWNLOAD_NOTES=$(cat <<EOF
+## Download
+
 Download the file for your computer:
 
 - **macOS, Apple Silicon (M1 and newer):** \`VoucherVisionLocal-${VERSION}-arm64.dmg\`. Intel Macs are not supported yet.
@@ -287,6 +300,11 @@ Download the file for your computer:
 The first start sets up Python and its packages (a download of several hundred MB). After that, the app updates itself from the newest release.
 EOF
 )
+if [ -n "$CHANGELOG_NOTES" ]; then
+    NOTES=$(printf "## What's new\n\n%s\n\n%s\n" "$CHANGELOG_NOTES" "$DOWNLOAD_NOTES")
+else
+    NOTES="$DOWNLOAD_NOTES"
+fi
 
 # 5. Create GitHub release (unless --skip-release)
 if [ "$SKIP_RELEASE" -ne 1 ] && [ "$SKIP_BUILDS" -ne 1 ]; then

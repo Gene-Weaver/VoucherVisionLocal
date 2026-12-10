@@ -94,6 +94,7 @@ export async function mount(panel) {
         engine: null,         // GET /v1/engine
         families: null,       // GET /v1/models -> local.families
         detector: null,       // GET /v1/detector
+        changelog: null,      // GET /v1/changelog
     };
     const failed = {};        // source -> error, when its last load failed
     const ui = {
@@ -128,6 +129,7 @@ export async function mount(panel) {
         system: (refresh = false) => loadSource('system', () => api.get('/v1/system', { query: refresh ? { refresh: '1' } : undefined, timeoutMs: 120000 })),
         engine: () => loadSource('engine', () => api.get('/v1/engine', { timeoutMs: 30000 })),
         detector: () => loadSource('detector', () => api.get('/v1/detector', { timeoutMs: 15000 })),
+        changelog: () => loadSource('changelog', () => api.get('/v1/changelog', { timeoutMs: 15000 })),
         models: () => loadSource('families', async () => {
             const models = await api.get('/v1/models', { timeoutMs: 60000 });
             return (models && models.local && models.local.families) || [];
@@ -136,7 +138,7 @@ export async function mount(panel) {
 
     async function loadAll() {
         await loaders.settings();
-        const work = [loaders.providers(), loaders.system(), loaders.detector(), refreshJobs()];
+        const work = [loaders.providers(), loaders.system(), loaders.detector(), loaders.changelog(), refreshJobs()];
         if (wantsLocal()) work.push(loaders.engine(), loaders.models());
         await Promise.all(work);
     }
@@ -638,6 +640,7 @@ export async function mount(panel) {
     const updateLine = el('div', { class: 'setup-update', role: 'status' });
     const choicesHost = el('div', { class: 'setup-choices', role: 'radiogroup', 'aria-label': 'How will you run models?' });
     const checklistHost = el('div');
+    const changelogHost = el('div', { class: 'setup-changelog' });
     const localHint = () => {
         if (!data.system) return null;
         const v = verdict(data.system);
@@ -713,22 +716,83 @@ export async function mount(panel) {
         if (keepFocus && keyInput.isConnected) keyInput.focus();
     }
 
+    function renderInlineText(text) {
+        // Render simple `code` and **bold** spans safely without innerHTML.
+        const out = [];
+        const pattern = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+        let last = 0;
+        let m;
+        while ((m = pattern.exec(text)) !== null) {
+            if (m.index > last) out.push(text.slice(last, m.index));
+            const tok = m[0];
+            if (tok.startsWith('`')) out.push(el('code', null, tok.slice(1, -1)));
+            else out.push(el('strong', null, tok.slice(2, -2)));
+            last = m.index + tok.length;
+        }
+        if (last < text.length) out.push(text.slice(last));
+        return out;
+    }
+
+    function renderReleaseCard(rel, currentVersion) {
+        const isCurrent = !rel.unreleased && currentVersion && rel.version === currentVersion;
+        const heading = rel.unreleased ? 'Upcoming' : `v${rel.version}`;
+        return el('article', { class: ['changelog-release', isCurrent ? 'is-current' : ''] },
+            el('div', { class: 'changelog-release-head' },
+                el('span', { class: 'changelog-version' }, heading),
+                isCurrent ? el('span', { class: 'changelog-badge is-current' }, 'Installed') : null,
+                rel.unreleased ? el('span', { class: 'changelog-badge is-upcoming' }, 'In progress') : null,
+                rel.date ? el('span', { class: 'changelog-date' }, rel.date) : null),
+            el('ul', { class: 'changelog-items' },
+                (rel.items || []).map((item) => el('li', null,
+                    item.lead ? el('strong', null, `${item.lead}: `) : null,
+                    ...renderInlineText(item.text || '')))));
+    }
+
+    function renderChangelog() {
+        const log = data.changelog;
+        if (!log) {
+            replace(changelogHost, el('p', { class: 'help-text' }, failed.changelog ? 'Release notes could not be loaded.' : 'Loading…'));
+            return;
+        }
+        const releases = Array.isArray(log.releases) ? log.releases : [];
+        if (!releases.length) {
+            replace(changelogHost, el('p', { class: 'help-text' }, 'No release notes yet.'));
+            return;
+        }
+        const currentVersion = log.current_version || info.version || '';
+        const recent = releases.slice(0, 3);
+        const older = releases.slice(3);
+        replace(changelogHost,
+            el('div', { class: 'changelog-list' }, recent.map((r) => renderReleaseCard(r, currentVersion))),
+            older.length
+                ? el('details', { class: 'changelog-older' },
+                    el('summary', null, `Show earlier releases (${older.length})`),
+                    el('div', { class: 'changelog-list' }, older.map((r) => renderReleaseCard(r, currentVersion))))
+                : null);
+    }
+
     function render() {
         renderUpdate();
         renderChoices();
         renderChecklist();
+        renderChangelog();
     }
 
     const step = (number, title, ...body) => el('section', { class: 'step-container setup-step', 'aria-label': title },
         el('div', { class: 'step-header' }, el('span', { class: 'step-number', 'aria-hidden': 'true' }, number), el('h3', null, title)),
         body);
 
+    const changelogSection = el('section', { class: 'step-container setup-step setup-changelog-section', 'aria-label': 'Changelog' },
+        el('div', { class: 'step-header' }, el('h3', null, 'Changelog')),
+        changelogHost);
+
     replace(panel, el('div', { class: 'setup-page' },
         el('header', { class: 'setup-hero' },
             el('img', { src: '/ui/img/logo.png', alt: '', class: 'setup-logo', width: '96', height: '50' }),
             el('div', null, el('h2', { class: 'setup-title' }, 'Setup'), updateLine)),
         step('1', 'Where to run models', choicesHost),
-        step('2', 'Checklist', checklistHost)));
+        step('2', 'Checklist', checklistHost),
+        changelogSection));
 
     // ------------------------------------------------------------ events
     let lastJobsKey = '';

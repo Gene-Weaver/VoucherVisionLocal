@@ -11,7 +11,7 @@ import time
 from flask import Blueprint, current_app, jsonify
 
 import vvl
-from vvl import paths, settings
+from vvl import changelog, paths, settings
 from vvl.api.common import runtime, secret_store, settings_file
 from vvl.enrichment.vvgo_client import WFO_UNAVAILABLE_REASON
 from vvl.engines import API_UNAVAILABLE_REASON
@@ -61,6 +61,11 @@ def app_info():
         "features": dict(FEATURES),
         "feature_notes": dict(FEATURE_NOTES),
     })
+
+
+@bp.get("/v1/changelog")
+def get_changelog():
+    return jsonify(changelog.load())
 
 
 @bp.post("/v1/shutdown")

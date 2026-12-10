@@ -1,6 +1,6 @@
 {
   "name": "vouchervision-local",
-  "version": "0.3.1014",
+  "version": "0.3.1015",
   "description": "Desktop shell for VoucherVisionLocal",
   "private": true,
   "main": "main.js",
