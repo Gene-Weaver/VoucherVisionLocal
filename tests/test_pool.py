@@ -314,3 +314,75 @@ def test_plan_summary_tells_batches_what_to_do(env):
     turns = plan_summary(rt)
     assert turns["mode"] == "exclusive" and turns["staged"] is True and turns["concurrency"] == 1
     assert "one at a time" in turns["summary"]
+
+
+def test_pool_recover_stops_poisoned_unit_once(env):
+    env.write({"ocr": ["local:test-a"], "parse": "local:test-a"}, gpu_devices=[0], parallel=1)
+    rt = env.runtime()
+    try:
+        with rt.supervisor.lease("local:test-a") as h1:
+            first_key = h1.api_key
+            first_pid = rt.supervisor.status()["engines"][0]["pid"]
+        # Recovering with the matching api_key stops the poisoned process.
+        assert rt.supervisor.recover("local:test-a", failed_api_key=first_key) is True
+        assert rt.supervisor.is_running() is False
+        # Next lease starts a fresh llama-server with a new pid and api_key.
+        with rt.supervisor.lease("local:test-a") as h2:
+            second_key = h2.api_key
+            second_pid = rt.supervisor.status()["engines"][0]["pid"]
+        assert second_key != first_key and second_pid != first_pid
+        # A stale concurrent caller passing the old api_key must NOT kill the fresh process.
+        assert rt.supervisor.recover("local:test-a", failed_api_key=first_key) is True
+        assert rt.supervisor.is_running() is True
+        assert rt.supervisor.status()["engines"][0]["pid"] == second_pid
+    finally:
+        rt.shutdown()
+
+
+def test_local_engine_recovers_from_mtmd_http_500(monkeypatch):
+    from types import SimpleNamespace
+    import contextlib
+    from vvl.engines.base import EngineError, OCRRequest, OCRResult
+    from vvl.engines.local import LocalEngine
+
+    keys = ["key-poisoned", "key-fresh"]
+    recovered = []
+    calls = []
+
+    class FakeSupervisor:
+        @contextlib.contextmanager
+        def lease(self, model_id):
+            key = keys[len(recovered)]
+            yield SimpleNamespace(base_url="http://127.0.0.1:8660/v1", api_key=key, model_name="qwen")
+
+        def recover(self, model_id, failed_api_key=None):
+            recovered.append((model_id, failed_api_key))
+            return True
+
+    class FakeCompat:
+        def __init__(self, config):
+            self.config = config
+
+        def ocr(self, request):
+            calls.append(self.config.api_key)
+            if self.config.api_key == "key-poisoned":
+                raise EngineError("The local engine answered HTTP 500: failed to process mtmd chunk.",
+                                  code="ENGINE_ERROR", status=502)
+            return OCRResult(text="OK", model_id="local:qwen3-vl-2b-q8", tokens_in=10, tokens_out=5)
+
+    import vvl.engines.openai_compat as compat_mod
+    import vvl.generation as gen_mod
+    import vvl.llama.inference as inf_mod
+
+    monkeypatch.setattr(compat_mod, "OpenAICompatEngine", FakeCompat)
+    monkeypatch.setattr(inf_mod, "settings_for", lambda f, b: {"ocr": {"image_first": True}})
+    monkeypatch.setattr(gen_mod, "step_request", lambda *a, **kw: {
+        "max_tokens": 1024, "sampling": {}, "extra_body": {}, "prompt_suffix": "", "reasoning": None, "strength": None,
+    })
+
+    rt = SimpleNamespace(supervisor=FakeSupervisor(), settings=lambda: {}, local_registry=lambda: None)
+    eng = LocalEngine(SimpleNamespace(model_id="local:qwen3-vl-2b-q8"), SimpleNamespace(), SimpleNamespace(label="Qwen"), rt)
+    res = eng.ocr(OCRRequest(image_path="/tmp/x.jpg", prompt_text="read", prompt_key="verbatim_with_annotations"))
+    assert res.text == "OK"
+    assert calls == ["key-poisoned", "key-fresh"]
+    assert recovered == [("local:qwen3-vl-2b-q8", "key-poisoned")]

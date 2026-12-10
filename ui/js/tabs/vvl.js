@@ -1331,7 +1331,7 @@ export async function mount(panel) {
         // or the Engine setting with multiple local models), and only when parsing is active.
         const plan = usesLocal && needsParse() ? await loadEngineInfo() : null;
         const staged = Boolean(plan && plan.staged);
-        let phase = '';
+        let phase = frontload ? 'Preparing labels' : (staged ? 'Reading labels' : 'Processing');
         let collaged = 0;
         let read = 0;
         const results = new Array(items.length);
@@ -1345,19 +1345,31 @@ export async function mount(panel) {
         ui.stop.hidden = false;
         ui.stop.onclick = () => controller.abort();
         const update = () => {
-            const stagesCount = (frontload ? 1 : 0) + (staged ? 2 : 1);
-            const total = items.length * stagesCount;
-            const stepsDone = (frontload ? collaged : 0) + (staged ? read : 0) + done;
-            const pct = total ? Math.min(100, Math.round((stepsDone / total) * 100)) : 100;
+            const totalSteps = (frontload ? 1 : 0) + (staged ? 2 : 1);
+            const prefix = (n) => (totalSteps > 1 ? `Step ${n} of ${totalSteps}: ` : '');
+            let stepDone = done;
+            let running = `${prefix(totalSteps)}Processing ${done} of ${items.length}…`;
+            if (phase === 'Preparing labels') {
+                stepDone = Math.min(items.length, collaged + done);
+                running = `${prefix(1)}Detecting labels ${stepDone} of ${items.length}…`;
+            } else if (phase === 'Unloading detector') {
+                stepDone = items.length;
+                running = `${prefix(1)}Labels ready — freeing memory…`;
+            } else if (staged && phase === 'Reading labels') {
+                const stepNum = frontload ? 2 : 1;
+                stepDone = Math.min(items.length, read + done);
+                running = `${prefix(stepNum)}Reading labels ${stepDone} of ${items.length}…`;
+            } else if (staged && phase === 'Parsing') {
+                stepDone = done;
+                running = `${prefix(totalSteps)}Parsing ${done} of ${items.length}…`;
+            }
+            const finishedAll = done === items.length;
+            const shownDone = controller.signal.aborted ? done : (finishedAll ? done : stepDone);
+            const pct = items.length ? Math.min(100, Math.round((shownDone / items.length) * 100)) : 100;
             ui.bar.style.width = `${pct}%`;
             ui.bar.parentElement.setAttribute('aria-valuenow', String(pct));
-            ui.count.textContent = `${done}/${items.length}`;
-            let running = `Processing ${done} of ${items.length}…`;
-            if (phase === 'Preparing labels') running = `Preparing labels: ${collaged} of ${items.length}…`;
-            else if (phase === 'Unloading detector') running = 'Freeing detector memory for LLM…';
-            else if (staged && phase === 'Reading labels') running = `Reading labels: ${read + done} of ${items.length}…`;
-            else if (staged && phase === 'Parsing') running = `Parsing: ${done} of ${items.length}…`;
-            ui.text.textContent = controller.signal.aborted ? 'Stopped' : (done === items.length ? 'Processing complete' : running);
+            ui.count.textContent = `${shownDone}/${items.length}`;
+            ui.text.textContent = controller.signal.aborted ? 'Stopped' : (finishedAll ? 'Processing complete' : running);
         };
         update();
         let clockText = '';

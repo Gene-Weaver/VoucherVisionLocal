@@ -876,6 +876,14 @@ class EngineSupervisor:
 
     # -- background: idle stop ---------------------------------------------------
 
+    def current_api_key(self) -> str | None:
+        """The api_key of the currently running llama-server process, or None."""
+        with self._cond:
+            proc = self._proc
+            if proc is not None and not proc.exited.is_set():
+                return proc.api_key
+            return None
+
     def start_background(self) -> None:
         with self._cond:
             if self._background is not None:

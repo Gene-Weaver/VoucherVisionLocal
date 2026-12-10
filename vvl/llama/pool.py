@@ -534,6 +534,38 @@ class EnginePool:
 
     # -------------------------------------------------- start / stop / state --
 
+    def recover(self, model_id: str, failed_api_key: str | None = None) -> bool:
+        """Stop a poisoned engine instance (e.g. sticky Metal/GPU error returning HTTP 500)
+        so the next `lease()` starts a fresh llama-server. Matches by `failed_api_key` when
+        given so concurrent failures against the same process trigger only one restart."""
+        with self._cond:
+            if self._closed:
+                return False
+            while self._reconciling:
+                self._cond.wait(0.5)
+            if self._closed:
+                return False
+            targets = []
+            for snap in self._live():
+                if snap["model_id"] != model_id:
+                    continue
+                unit = self._unit(snap["unit"])
+                if failed_api_key is not None and unit.current_api_key() != failed_api_key:
+                    continue
+                targets.append(snap)
+            if not targets:
+                # Another caller already restarted or stopped this engine instance: safe to retry.
+                return failed_api_key is not None
+            self._reconciling = True
+        logger.warning("Restarting local engine for %s after backend compute error.", model_id)
+        try:
+            self._stop_units(targets)
+        finally:
+            with self._cond:
+                self._reconciling = False
+                self._cond.notify_all()
+        return True
+
     def start(self, model_id: str) -> dict:
         """Start `model_id` now (Engine tab). Engines in the way are stopped at once."""
         self._unit(0)._check_startable(model_id)

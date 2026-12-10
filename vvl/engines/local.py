@@ -8,7 +8,11 @@ one request through `OpenAICompatEngine`.
 
 from __future__ import annotations
 
+import logging
+
 from vvl.engines.base import EngineCapabilities, EngineError, ModelRef, OCRRequest, ParseRequest, ResolveContext
+
+logger = logging.getLogger(__name__)
 
 CAPABILITIES = EngineCapabilities(vision=True, structured_output=True, thinking_levels=())
 
@@ -69,6 +73,16 @@ def availability(ref: ModelRef, context: ResolveContext) -> tuple[bool, str | No
     return reason is None, reason
 
 
+def _is_recoverable_local_error(exc: EngineError) -> bool:
+    """True when llama-server hit a sticky backend/GPU error (e.g. Metal command buffer failure
+    returning HTTP 500 'failed to process mtmd chunk') or crashed mid-request."""
+    if exc.code == "ENGINE_UNREACHABLE":
+        return True
+    msg = str(exc).lower()
+    return ("http 500" in msg or "failed to process mtmd" in msg
+            or "graph_compute" in msg or "command buffer" in msg)
+
+
 class LocalEngine:
     capabilities = CAPABILITIES
     notice = None
@@ -102,27 +116,39 @@ class LocalEngine:
                               image_first=infer["ocr"].get("image_first", True) is not False,
                               extra_body=dict(sent["extra_body"]), prompt_suffix=sent["prompt_suffix"])
         try:
-            with self.runtime.supervisor.lease(self.model_id) as handle:
-                config = OpenAICompatConfig(
-                    base_url=handle.base_url,
-                    api_key=handle.api_key,
-                    model=handle.model_name,
-                    model_id=self.model_id,
-                    label=self.label,
-                    capabilities=CAPABILITIES,
-                    ocr=options,
-                    parse=options,
-                    timeout_seconds=float(infer.get("request_timeout_seconds") or 900),
-                    max_retries=1,
-                    service_label="The local engine",
-                )
-                engine = OpenAICompatEngine(config)
-                result = engine.ocr(request) if step == "ocr" else engine.parse(request)
-                if sent["reasoning"] is not None:
-                    result.thinking_budget_requested = (
-                        sent["strength"] or "on" if sent["reasoning"] == "on" else (sent["strength"] or "off")
-                    )
-                return result
+            for attempt in range(2):
+                failed_api_key = None
+                try:
+                    with self.runtime.supervisor.lease(self.model_id) as handle:
+                        failed_api_key = handle.api_key
+                        config = OpenAICompatConfig(
+                            base_url=handle.base_url,
+                            api_key=handle.api_key,
+                            model=handle.model_name,
+                            model_id=self.model_id,
+                            label=self.label,
+                            capabilities=CAPABILITIES,
+                            ocr=options,
+                            parse=options,
+                            timeout_seconds=float(infer.get("request_timeout_seconds") or 900),
+                            max_retries=1,
+                            service_label="The local engine",
+                        )
+                        engine = OpenAICompatEngine(config)
+                        result = engine.ocr(request) if step == "ocr" else engine.parse(request)
+                        if sent["reasoning"] is not None:
+                            result.thinking_budget_requested = (
+                                sent["strength"] or "on" if sent["reasoning"] == "on" else (sent["strength"] or "off")
+                            )
+                        return result
+                except EngineError as exc:
+                    if attempt == 0 and _is_recoverable_local_error(exc):
+                        recover = getattr(self.runtime.supervisor, "recover", None)
+                        if callable(recover) and recover(self.model_id, failed_api_key=failed_api_key):
+                            logger.warning("Retrying %s for %s after local engine recovery (%s).",
+                                           step, self.model_id, exc)
+                            continue
+                    raise
         except EngineNotReady as exc:
             raise EngineError(f"The local engine is not ready: {exc.message}", code="ENGINE_NOT_READY",
                               status=503) from None

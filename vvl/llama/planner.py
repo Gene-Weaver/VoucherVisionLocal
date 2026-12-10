@@ -218,25 +218,12 @@ def plan_layout(models: list[ModelNeed], cards: list[Card], *, rules: Rules | No
 
     if backend in ("cpu", "metal") or not cards:
         # No per-card placement: the engine uses the processor or unified memory.
+        # Concurrent vision/mtmd requests on Apple Silicon Metal share one command queue and can
+        # trigger macOS GPU watchdog resets (kIOGPUCommandBufferCallbackErrorInnocentVictim), while
+        # CPU runs contend for the same cores. Default to 1 slot unless explicitly overridden.
         devices = [] if backend == "cpu" else None
         budget = cards[0].budget_bytes if cards else None
-        if rules.fixed_slots:
-            slots = _start_slots(rules)
-        else:
-            default_slots = min(rules.max_slots, max(rules.min_slots, 2))
-            if budget is not None:
-                # Never request 2 slots when auto_max or a large model only fits 1 slot in memory.
-                if len(unique) == 1:
-                    slots = default_slots if unique[0].unit_bytes(default_slots) <= budget else rules.min_slots
-                elif sum(m.unit_bytes(default_slots) for m in unique) <= budget:
-                    slots = default_slots
-                elif sum(m.unit_bytes(rules.min_slots) for m in unique) <= budget:
-                    slots = rules.min_slots
-                else:
-                    active_model = seen[active]
-                    slots = default_slots if active_model.unit_bytes(default_slots) <= budget else rules.min_slots
-            else:
-                slots = default_slots
+        slots = _start_slots(rules)
         together = sum(m.unit_bytes(slots) for m in unique)
         if len(unique) == 1 or (budget is not None and together <= budget):
             units = [UnitSpec(m.model_id, devices, slots, m.unit_bytes(slots)) for m in unique]

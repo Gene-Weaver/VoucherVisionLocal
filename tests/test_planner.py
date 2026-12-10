@@ -126,3 +126,15 @@ def test_metal_auto_max_does_not_exceed_budget_with_two_slots():
     layout = plan_layout([m], cards(21), backend="metal")
     assert layout.mode == "single" and layout.fits is True
     assert layout.units[0].parallel == 1 and layout.units[0].bytes == 20 * GIB
+
+
+def test_metal_and_cpu_default_to_one_slot_and_honor_fixed_slots():
+    # Even with ample unified memory, Metal and CPU default to 1 slot to avoid concurrent
+    # Metal vision command-buffer aborts, while still respecting explicit fixed_slots.
+    m = model("qwen-2b", 2, slot_gb=1)
+    metal = plan_layout([m], cards(24), backend="metal")
+    assert metal.mode == "single" and metal.units[0].parallel == 1
+    cpu = plan_layout([m], cards(24), backend="cpu")
+    assert cpu.mode == "single" and cpu.units[0].parallel == 1
+    override = plan_layout([m], cards(24), backend="metal", rules=Rules(fixed_slots=2))
+    assert override.units[0].parallel == 2
