@@ -2,7 +2,7 @@
 
 Major changes for each VoucherVisionLocal release.
 
-## [Unreleased]
+## [0.3.1016] - 2026-12-10
 
 - **Release changelog**: Added a Changelog section to the Setup page and automatic release notes in GitHub releases.
 
