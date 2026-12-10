@@ -300,6 +300,25 @@ def _gpu_entry(index, name, vendor, kind):
             "engine_bytes": None, "other_bytes": None, "temperature_c": None, "memory_source": None}
 
 
+def _process_rss_bytes(pids: set[int]) -> int | None:
+    """Sum resident memory (RSS) across `pids` via psutil, or None if none can be read."""
+    if not pids:
+        return 0
+    try:
+        import psutil
+    except Exception:  # noqa: BLE001
+        return None
+    total = 0
+    found = False
+    for pid in pids:
+        try:
+            total += int(psutil.Process(pid).memory_info().rss)
+            found = True
+        except Exception:  # noqa: BLE001 - exited or permission denied
+            continue
+    return total if found else None
+
+
 def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_devices=None) -> list[dict]:
     """One entry per graphics card, indexed as in the system report.
 
@@ -367,6 +386,8 @@ def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_
             if memory.get("total_bytes") is not None:
                 total, used = memory["total_bytes"], memory.get("used_bytes")
                 entry["memory_source"] = "system_ram"
+            if engine_bytes is None and pids:
+                engine_bytes = _process_rss_bytes(pids)
 
         entry["vram_total_bytes"] = total
         entry["vram_used_bytes"] = used

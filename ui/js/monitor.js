@@ -50,6 +50,7 @@ let seq = 0;
 /** One monitor entry: a label, a value, a small bar, and a popover with the exact numbers. */
 function item(kind, labelNodes) {
     const id = `resmon-pop-${seq += 1}`;
+    const labelText = el('span', { class: 'resmon-label-text' }, labelNodes);
     const value = el('span', { class: 'resmon-value' }, DASH);
     const extra = el('span', { class: 'resmon-vram' });
     const warn = el('span', { class: 'resmon-warn', 'aria-hidden': 'true' }, '!');
@@ -57,7 +58,7 @@ function item(kind, labelNodes) {
     const box = el('div', { class: 'resmon-pop-box' });
     const pop = el('div', { class: 'resmon-pop', role: 'tooltip', id }, box);
     const node = el('div', { class: `resmon-item resmon-${kind}`, tabindex: '0', role: 'group', 'aria-describedby': id },
-        el('div', { class: 'resmon-top' }, el('span', { class: 'resmon-label' }, labelNodes, warn), el('span', null, value, extra)),
+        el('div', { class: 'resmon-top' }, el('span', { class: 'resmon-label' }, labelText, warn), el('span', null, value, extra)),
         bar, pop);
     // Escape closes the popover until the pointer or the focus leaves.
     node.addEventListener('keydown', (ev) => {
@@ -72,7 +73,7 @@ function item(kind, labelNodes) {
         }
         return segs[name];
     };
-    return { node, value, extra, box, seg };
+    return { node, labelText, value, extra, box, seg };
 }
 
 function renderCpu(view, cpu) {
@@ -92,6 +93,11 @@ function renderCpu(view, cpu) {
 
 function renderRam(view, memory, short) {
     const m = memory || {};
+    view.labelText.textContent = 'RAM';
+    view.node.classList.remove('is-unified', 'is-over');
+    view.seg('engine').style.width = '0%';
+    view.seg('other').style.width = '0%';
+    view.seg('planned').style.width = '0%';
     view.value.textContent = memPair(m.used_bytes, m.total_bytes, { short });
     const fill = view.seg('fill');
     fill.style.width = `${share(m.used_bytes, m.total_bytes)}%`;
@@ -103,6 +109,51 @@ function renderRam(view, memory, short) {
             ['Used', `${memPair(m.used_bytes, m.total_bytes)}${isNum(m.percent) ? ` (${pct(m.percent)})` : ''}`],
             ['Free', mem(m.available_bytes)],
         ]));
+}
+
+/** Apple Silicon unified memory: one combined Memory bar instead of duplicate RAM + GPU 0. */
+function renderUnifiedMemory(view, memory, gpu, plan, short) {
+    const m = memory || {};
+    const total = isNum(gpu.vram_total_bytes) ? gpu.vram_total_bytes : m.total_bytes;
+    const used = isNum(gpu.vram_used_bytes) ? gpu.vram_used_bytes : m.used_bytes;
+    const free = isNum(m.available_bytes) ? m.available_bytes : (isNum(gpu.vram_free_bytes) ? gpu.vram_free_bytes : null);
+    const knownSplit = isNum(gpu.engine_bytes) && isNum(gpu.other_bytes);
+    const planned = isNum(gpu.planned_bytes) ? gpu.planned_bytes : 0;
+    const over = planned > 0 && gpu.planned_fits === false;
+
+    view.labelText.textContent = 'Memory';
+    view.node.classList.add('is-unified');
+    view.node.classList.toggle('is-over', over);
+    view.value.textContent = memPair(used, total, { short });
+
+    view.seg('fill').style.width = '0%';
+    const engineW = knownSplit ? share(gpu.engine_bytes, total) : 0;
+    const otherW = knownSplit ? share(gpu.other_bytes, total) : share(used, total);
+    const plannedW = Math.min(share(planned, total), Math.max(0, 100 - engineW - otherW));
+    view.seg('engine').style.width = `${engineW}%`;
+    view.seg('other').style.width = `${otherW}%`;
+    view.seg('planned').style.width = `${planned > 0 ? Math.max(plannedW, isNum(total) ? 6 : 0) : 0}%`;
+
+    const plannedFor = Array.isArray(gpu.planned_for) ? gpu.planned_for : [];
+    const warning = over ? `Needs ${mem(planned)} (${mem(free)} free). Close other apps or pick a smaller model.` : '';
+    const note = planned > 0 && plan && plan.mode === 'exclusive' && typeof plan.note === 'string' ? plan.note : '';
+
+    view.node.setAttribute('aria-label',
+        `Unified Memory: ${mem(used)} / ${mem(total)}`
+        + `${planned > 0 ? `, ${mem(planned)} planned` : ''}${over ? ', does not fit' : ''}`);
+    replace(view.box,
+        el('div', { class: 'resmon-pop-title' }, 'Unified Memory'),
+        el('div', { class: 'resmon-pop-sub' }, gpu.name || 'Apple Silicon'),
+        rows([
+            ['Used', `${memPair(used, total)}${isNum(m.percent) ? ` (${pct(m.percent)})` : ''}`],
+            ['This app', mem(gpu.engine_bytes), { key: 'engine', sub: true }],
+            ['Other apps', mem(gpu.other_bytes), { key: 'other', sub: true }],
+            ['Selected models', planned > 0 ? mem(planned) : 'None', { key: 'planned', sub: true }],
+            ...plannedFor.map((p) => [p.label || p.model_id, mem(p.bytes), { sub: true, plain: true }]),
+            ['Free', mem(free), { key: 'free', sub: true }],
+        ]),
+        el('p', { class: 'resmon-pop-warn', role: 'note' }, warning),
+        el('p', { class: 'resmon-pop-note' }, note));
 }
 
 function renderGpu(view, gpu, plan, short) {
@@ -175,8 +226,17 @@ export function mountMonitor(host) {
         const data = last || {};
         const short = narrow.matches;
         renderCpu(cpu, data.cpu);
-        renderRam(ram, data.memory, short);
         const gpus = Array.isArray(data.gpus) ? data.gpus : [];
+        const unifiedOnly = gpus.length === 1 && (gpus[0].kind === 'unified' || gpus[0].vendor === 'apple');
+        if (unifiedOnly) {
+            renderUnifiedMemory(ram, data.memory, gpus[0], data.plan, short);
+            for (const [index, view] of gpuViews) {
+                view.node.remove();
+                gpuViews.delete(index);
+            }
+            return;
+        }
+        renderRam(ram, data.memory, short);
         const wanted = new Set(gpus.map((g) => g.index));
         for (const [index, view] of gpuViews) {
             if (!wanted.has(index)) {

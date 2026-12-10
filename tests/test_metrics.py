@@ -263,6 +263,10 @@ def test_build_gpus_apple_silicon_uses_system_memory_and_no_load():
     assert g["memory_source"] == "system_ram" and g["engine_bytes"] == 0
     running = live.build_gpus(report, sample, engine_pids=[99])
     assert running[0]["engine_bytes"] is None and running[0]["other_bytes"] is None
+    # A real running PID on Apple Silicon reports its RSS as engine_bytes.
+    live_proc = live.build_gpus(report, sample, engine_pids=[os.getpid()])
+    assert live_proc[0]["engine_bytes"] is not None and live_proc[0]["engine_bytes"] > 0
+    assert live_proc[0]["other_bytes"] == live_proc[0]["vram_used_bytes"] - live_proc[0]["engine_bytes"]
 
 
 def test_build_gpus_amd_sysfs(tmp_path):

@@ -837,6 +837,7 @@ details.raw > pre { margin-top: 8px; max-height: 520px; overflow: auto; }
 .resmon-vram { color: var(--muted); font-weight: 400; min-width: 12ch; text-align: right; display: none; }
 .resmon-cpu { width: 76px; }
 .resmon-ram { width: 128px; }
+.resmon-ram.is-unified { width: 156px; }
 .resmon-gpu { width: 92px; }
 .resmon-warn { display: none; color: var(--warn); font-weight: 700; margin-left: 3px; }
 .resmon-item.is-over .resmon-warn { display: inline; }
@@ -896,6 +897,7 @@ details.raw > pre { margin-top: 8px; max-height: 520px; overflow: auto; }
     .resmon-item { padding: 4px 6px; }
     .resmon-cpu { width: 68px; }
     .resmon-ram { width: 118px; }
+    .resmon-ram.is-unified { width: 138px; }
     .resmon-ram .resmon-value { min-width: 9ch; }
     .resmon-gpu { width: 84px; }
     .job-indicator { max-width: 190px; }
