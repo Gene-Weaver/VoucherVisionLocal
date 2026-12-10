@@ -8,7 +8,7 @@ This file only records provenance.
 |---|---|---|
 | `app.py` | VoucherVisionGO `app.py`, cut down to the local server (11,640 lines to about 500); the borrowed pipeline, image, fetch, error-envelope, and prompt-listing code moved into `vvl/pipeline.py`, `vvl/images.py`, `vvl/fetch/policy.py`, `vvl/errors.py`, and `vvl/prompts.py` | `2658891` |
 | `vvl/fetch/anti_bot_fetch.py`, `vvl/fetch/guarded_fetch.py`, `vvl/fetch/url_name_parser.py` | VoucherVisionGO `anti_bot_fetch.py`, `guarded_fetch.py`, `url_name_parser.py` (only change: `anti_bot_fetch` imports `vvl.fetch.url_name_parser`) | `2658891` |
-| `vvl/enrichment/wfo_local.py` | VoucherVisionGO `wfo_local_lookup.py` (unchanged; needs the optional `wfo` extra, imported only on demand) | `2658891` |
+| `vvl/enrichment/wfo_local.py` | VoucherVisionGO `wfo_local_lookup.py` (unchanged, byte for byte; its database is the same file the server uses, from the Hugging Face dataset `phyloforfun/wfo_backbone_sqlite`, pinned in `vvl/registry/wfo_backbone.lock.yaml`) | `2658891` |
 | `vvl/vendor_vv/utils_LLM_JSON_validation.py` | VoucherVision `vouchervision/utils_LLM_JSON_validation.py` (unchanged) | `78753a4` |
 | `vvl/engines/mock.py` (`SAMPLE_OCR_TEXT`, `SAMPLE_RECORD`) | values from `tests/fixtures/vvgo_results_sample.json` (VoucherVisionGO `results.json`) | `2658891` |
 | `tests/fixtures/vvgo_results_sample.json` | VoucherVisionGO `results.json` | `2658891` |

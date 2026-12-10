@@ -1,0 +1,24 @@
+# The World Flora Online database for "Include WFO validation": a ready-to-query
+# SQLite copy of the WFO Plant List, the same file the VoucherVisionGO server uses.
+# Downloaded into <VVL_HOME>/wfo/ (compressed), unpacked, and checked by sha256.
+# The sizes and sums come from manifest.json at this revision of the Hugging Face
+# dataset. Change the revision only together with every size and sum below.
+repo: phyloforfun/wfo_backbone_sqlite
+repo_type: dataset
+revision: f39564d6623a99147e232ee49b7d395202b53ae9
+license: CC0-1.0
+
+# The WFO release this database was built from (WFO publishes one every June and December).
+wfo_release: "2025-12"
+wfo_title: World Flora Online Plant List December 2025
+source_doi: 10.5281/zenodo.18007552
+
+# What is downloaded (xz), and what it unpacks to.
+archive:
+  path: wfo_backbone.db.xz
+  size_bytes: 188867712
+  sha256: 8a37fb8cb3e7f573e5e72fa47e3ea063584d13574faf03cf1a4d651b2c86086e
+database:
+  path: wfo_backbone.db
+  size_bytes: 703041536
+  sha256: 6c437ff2b0c5aaca7719a21fc8c7c4faacca5bc81273ea689b6805f6ca7d1c65

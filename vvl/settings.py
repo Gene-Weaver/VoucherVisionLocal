@@ -84,7 +84,7 @@ DEFAULTS: dict[str, Any] = {
     # Optional saved outputs (json is always saved and cannot be turned off).
     "output_types": {"xlsx": True, "label_collage": True, "input_image": True, "ocr_txt": True},
     "selection": {"ocr": [DEMO_MODEL_ID], "parse": DEMO_MODEL_ID},
-    "enrichment": {"elevation": True, "wfo_source": "off"},
+    "enrichment": {"elevation": True, "wfo_source": "local"},
     "ui": {"theme": "dark"},
     "engine": {"variant": "auto", "context_size": "auto", "parallel": "auto", "gpu_devices": "auto",
                "idle_stop_minutes": 15, "staged_batches": False},

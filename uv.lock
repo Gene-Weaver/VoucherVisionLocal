@@ -1261,7 +1261,9 @@ source = { editable = "." }
 dependencies = [
     { name = "coremltools", marker = "sys_platform == 'darwin'" },
     { name = "flask" },
+    { name = "fuzzywuzzy" },
     { name = "httpx", extra = ["http2"] },
+    { name = "levenshtein" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "onnxruntime", marker = "sys_platform != 'darwin'" },
@@ -1279,12 +1281,6 @@ dependencies = [
     { name = "waitress" },
 ]
 
-[package.optional-dependencies]
-wfo = [
-    { name = "fuzzywuzzy" },
-    { name = "levenshtein" },
-]
-
 [package.dev-dependencies]
 detector-gpu = [
     { name = "nvidia-cublas-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
@@ -1298,9 +1294,9 @@ dev = [
 requires-dist = [
     { name = "coremltools", marker = "sys_platform == 'darwin'", specifier = ">=9.0" },
     { name = "flask", specifier = ">=3.0" },
-    { name = "fuzzywuzzy", marker = "extra == 'wfo'", specifier = ">=0.18" },
+    { name = "fuzzywuzzy", specifier = ">=0.18" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.28" },
-    { name = "levenshtein", marker = "extra == 'wfo'", specifier = ">=0.25" },
+    { name = "levenshtein", specifier = ">=0.25" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnxruntime", marker = "sys_platform != 'darwin'", specifier = ">=1.20" },
     { name = "opencv-python-headless", specifier = ">=4.10" },
@@ -1316,7 +1312,6 @@ requires-dist = [
     { name = "requests", specifier = ">=2.32" },
     { name = "waitress", specifier = ">=3.0" },
 ]
-provides-extras = ["wfo"]
 
 [package.metadata.requires-dev]
 detector-gpu = [

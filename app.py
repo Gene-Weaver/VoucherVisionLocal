@@ -671,6 +671,8 @@ def create_app(*, token: str | None = None, config: dict | None = None) -> Flask
         runtime_obj.detector_gpu.maybe_auto_install()
 
     runtime_obj.detector.on_installed = _detector_installed
+    # "Include WFO validation": the local World Flora Online database, once it is downloaded.
+    processor.wfo_lookup = runtime_obj.wfo.lookup
     # Unload any running CUDA worker before replacing its DLLs on Windows/upgrades.
     runtime_obj.detector_gpu.before_replace = processor.unload_collage
     # The GPU runtime is ready: load the detector again, now on the GPU.
@@ -686,6 +688,7 @@ def create_app(*, token: str | None = None, config: dict | None = None) -> Flask
     runtime_obj.add_shutdown_hook(processor.unload_collage, phase="after")
     runtime_obj.add_shutdown_hook(outputs_store.flush_all, phase="after")
     runtime_obj.add_shutdown_hook(viewer_store.shutdown, phase="after")
+    runtime_obj.add_shutdown_hook(runtime_obj.wfo.close, phase="after")
     runtime_obj.add_shutdown_hook(close_shared_client, phase="after")
 
     flask_app.extensions["vvl"] = {

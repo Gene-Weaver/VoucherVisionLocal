@@ -2,6 +2,10 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1017] - 2026-12-10
+
+- **World Flora Online validation**: "Include WFO validation" now works on this computer. The World Flora Online plant list (December 2025, 189 MB download, 703 MB on disk) downloads at first start and can be removed on the Setup page. Results match the VoucherVisionGO server and appear in each result's JSON and in the Viewer.
+
 ## [0.3.1016] - 2026-12-10
 
 - **Release changelog**: Added a Changelog section to the Setup page and automatic release notes in GitHub releases.

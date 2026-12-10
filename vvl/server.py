@@ -151,6 +151,13 @@ def _prepare_detector(runtime, processor) -> None:
             runtime.detector.install()      # its on_installed starts the GPU runtime when needed
     except Exception:  # noqa: BLE001
         logger.exception("Could not prepare the label detector.")
+    # The World Flora Online database: optional, downloaded by default at first start
+    # (VVL_WFO_AUTO_DOWNLOAD=0 turns that off; removing it on the Setup page does too).
+    try:
+        if runtime.wfo.maybe_auto_install() is None:
+            runtime.wfo.lookup()      # installed: open it now, so the first record does not wait
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not prepare the World Flora Online database.")
 
 
 def _cleanup_stale_temp(max_age_seconds: float = 3600.0) -> None:

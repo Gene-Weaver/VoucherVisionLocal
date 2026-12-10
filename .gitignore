@@ -20,7 +20,12 @@ logs/
 outputs/
 *.gguf
 *.safetensors
+# The World Flora Online database (703 MB; it lives in the Hugging Face dataset, never in git).
+# A source checkout keeps its copy in vvl/enrichment/; the app and tests/test_wfo.py use it.
+# desktop/scripts/stage.js copies only what git would commit, so it never reaches a build.
 wfo_backbone.db
+wfo_backbone.db.*
+wfo_backbone.db-*
 
 # ---- Python ----
 .venv/

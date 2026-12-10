@@ -27,17 +27,13 @@ dependencies = [
     "pyyaml>=6.0",
     "pydantic>=2.8",
     "openpyxl>=3.1",
+    # World Flora Online lookup in the local database (vvl/enrichment/wfo_local.py)
+    "levenshtein>=0.25",
+    "fuzzywuzzy>=0.18",
     # system checker
     "psutil>=6.0",
     "py-cpuinfo>=9.0",
     "platformdirs>=4.2",
-]
-
-[project.optional-dependencies]
-# Optional local World Flora Online lookup (needs the 671 MB wfo_backbone.db download).
-wfo = [
-    "levenshtein>=0.25",
-    "fuzzywuzzy>=0.18",
 ]
 
 [project.scripts]

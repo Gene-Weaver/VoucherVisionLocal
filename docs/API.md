@@ -144,6 +144,10 @@ All return JSON. All require the token.
 }
 ```
 
+`enrichment_wfo` is now live: `true` once the World Flora Online database is
+downloaded and can be opened (section 18); while it is `false` its note says to
+download the database on the Setup page.
+
 `paths.private_file` is the path only. The file is never read for this route.
 `python` is the version of the Python running the server
 (`platform.python_version()`). `packaged` is true when the environment variable
@@ -336,7 +340,7 @@ saves to settings, returns `{"selection": {...}}`.
 ```json
 {"models_dir": "/datac/VoucherVisionLocal_Models",
  "selection": {"ocr": ["demo:mock"], "parse": "demo:mock"},
- "enrichment": {"elevation": true, "wfo_source": "off"},
+ "enrichment": {"elevation": true, "wfo_source": "local"},
  "ui": {"theme": "dark"},
  "setup": {"usage": null}}
 ```
@@ -346,7 +350,8 @@ saves to settings, returns `{"selection": {...}}`.
 Setup page on first run while it is `null`).
 
 `PUT` accepts a partial object with these keys only; unknown keys are rejected
-with HTTP 400. `wfo_source`: `off | vvgo | local`. The response to `PUT` also
+with HTTP 400. `wfo_source`: `off | vvgo | local` (default `local`; it only remembers the
+"Include WFO validation" checkbox, and `vvgo` does nothing yet). The response to `PUT` also
 carries `"warnings": []`, e.g. when `models_dir` is inside a synced folder.
 
 ### Prompts
@@ -440,7 +445,7 @@ A malformed or unknown model id is HTTP 400 `INVALID_INPUT` with
 - Result JSON: `payment_inference` is removed; `impact` is kept and is `null`;
   `engine_notice` is the last key (string for the demo engine, else `null`; the
   PDF wrapper has it too); `ocr_info` is keyed by VVL model id; `WFO_info` is
-  always `""` until Phase 3; `success.text_collage` reports whether a collage
+  filled from the local World Flora Online database (section 18), else `""`; `success.text_collage` reports whether a collage
   was actually built (when no labels are found, the whole image is used).
 
 ### `/prompts` (legacy listing)
@@ -570,7 +575,8 @@ any job is active.
  "started_at": "…", "finished_at": null}
 ```
 
-- `kind`: `model_download | engine_install | detector_download | detector_gpu_download` (section 15).
+- `kind`: `model_download | engine_install | detector_download | detector_gpu_download` (section 15)
+  `| wfo_download` (section 18).
 - `state`: `queued | running | verifying | done | error | canceled`.
 - `files[].state`: `pending | running | verifying | done | skipped | error`
   (`skipped` = already present and verified).
@@ -1278,3 +1284,74 @@ one collage takes 0.31 s, 0.18 s of it in the detector, so 3 builders, about
 3.5 collages a second. With a 3 s OCR call and a 3 s parsing call per image
 the 32 sheets finished in 15.7 s from the VVL tab with Parallel at 32 (up to
 25 model calls at once; the collages, not the models, set the pace).
+
+## 18. World Flora Online (`/v1/wfo`)
+
+"Include WFO validation" checks a parsed record's scientific name against a
+local SQLite copy of the World Flora Online Plant List: the same database file
+and the same matching code (`vvl/enrichment/wfo_local.py`) as the
+VoucherVisionGO server, so `WFO_info` is the same. Nothing is sent anywhere.
+
+- The database is pinned in `vvl/registry/wfo_backbone.lock.yaml`: the public
+  Hugging Face dataset `phyloforfun/wfo_backbone_sqlite` at one revision, built
+  from one WFO release (`wfo_release`, now `2025-12`; CC0). It is not bundled.
+- It is optional, and downloaded by default: `vvl serve` starts the download at
+  first start (job kind `wfo_download`, label "World Flora Online database";
+  `VVL_WFO_AUTO_DOWNLOAD=0` turns that off). The job has two files:
+  `wfo_backbone.db.xz` (189 MB, downloaded, resumable, checked by sha256) and
+  `wfo_backbone.db` (703 MB, unpacked from it and checked by its own sha256).
+  It goes to `<VVL_HOME>/wfo/<repo>@<revision>/`; `verified.json` records it and
+  the `.xz` is deleted. A database of another revision is deleted after a new one
+  is installed.
+- A source checkout can keep its own copy at `vvl/enrichment/wfo_backbone.db`
+  (gitignored). When it is the pinned database (size and sha256, checked once and
+  remembered in `wfo_backbone.db.verified.json` beside it) the app uses it and
+  downloads nothing; `GET /v1/wfo` then has `"local_copy": true` and its folder in
+  `path`. `VVL_WFO_LOCAL_COPY=0` turns that off, or holds another path.
+  `DELETE /v1/wfo` never deletes that file; it only stops using it.
+- `DELETE /v1/wfo` removes it and leaves `<VVL_HOME>/wfo/declined`, so it is not
+  downloaded again by itself; `POST /v1/wfo/install` clears that.
+
+### `GET /v1/wfo`
+
+```json
+{"state": "installed", "usable": true, "load_error": null, "declined": false,
+ "repo": "phyloforfun/wfo_backbone_sqlite", "revision": "f39564d6…",
+ "wfo_release": "2025-12", "wfo_title": "World Flora Online Plant List December 2025",
+ "source_doi": "10.5281/zenodo.18007552", "license": "CC0-1.0",
+ "download_bytes": 188867712, "size_bytes": 703041536,
+ "path": "<VVL_HOME>/wfo/wfo_backbone_sqlite@f39564d6623a", "local_copy": false,
+ "job": null, "error": null}
+```
+
+- `state`: `not_installed | downloading | installed | error` (`error` carries the
+  failed job's `error`).
+- `usable`: installed and opened. `false` with `load_error` when this Python's
+  SQLite cannot open it (the trigram index needs SQLite 3.34 or newer).
+
+### `POST /v1/wfo/install`
+
+Starts (or retries) the download: `202 {"job": {...}}`, the running job if one is
+already going. `409 CONFLICT` when it is already installed.
+
+### `DELETE /v1/wfo`
+
+Stops a running download, deletes the database, and returns the new state.
+
+### In `/process`
+
+`include_wfo` (default `true`) runs the lookup after parsing when the database is
+usable; otherwise `WFO_info` is `""`. OCR-only and notebook requests never run
+it. The lookup never rewrites the record. `WFO_info`:
+
+```json
+{"WFO_exact_match": true, "WFO_exact_match_name": "Quercus alba L.",
+ "WFO_candidate_names": "Quercus alba L.", "WFO_best_match": "Quercus alba L.",
+ "WFO_placement": "Plantae|Angiosperms||Fagales|Fagaceae|Quercus|Quercus alba",
+ "WFO_override_OCR": false}
+```
+
+Without an exact match, `WFO_candidate_names` is a list of up to 10 names and
+`WFO_best_match` is the first. An exact match also carries
+`"_ranked_candidates": []`, as the server's answer does. `WFO_info` is saved in
+each result's JSON file; the spreadsheet holds the parsed record only.

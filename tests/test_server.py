@@ -101,12 +101,6 @@ def test_elevation_failures_are_quiet(fake_server):
     assert vvgo_client.elevation_for_record("not a record") is None
 
 
-def test_wfo_stub():
-    result = vvgo_client.wfo_lookup({"scientificName": "Galax aphylla"}, "vvgo")
-    assert result["available"] is False
-    assert result["reason"]
-
-
 def test_vvgo_base_url_from_registry():
     assert vvgo_client.vvgo_base_url().startswith("https://")
 

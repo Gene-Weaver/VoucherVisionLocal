@@ -280,7 +280,7 @@ async function confirmQuit({ always = false } = {}) {
       buttons: ['Keep Working', 'Quit'],
     };
   } else {
-    const download = jobs.find((j) => ['model_download', 'detector_download', 'detector_gpu_download'].includes(j.kind));
+    const download = jobs.find((j) => ['model_download', 'detector_download', 'detector_gpu_download', 'wfo_download'].includes(j.kind));
     const job = download || jobs[0];
     const percent = job.bytes_total > 0 ? Math.floor((job.bytes_done / job.bytes_total) * 100) : 0;
     const name = String(job.label || (download ? 'A model' : 'The engine'));
@@ -423,7 +423,7 @@ function startUpdaterOnce() {
 async function confirmRestartForUpdate(batchRunning) {
   const jobs = await runningJobs();
   if (!batchRunning && !jobs.length) return true;
-  const download = jobs.find((j) => ['model_download', 'detector_download', 'detector_gpu_download'].includes(j.kind));
+  const download = jobs.find((j) => ['model_download', 'detector_download', 'detector_gpu_download', 'wfo_download'].includes(j.kind));
   let message;
   let detail;
   if (batchRunning) {

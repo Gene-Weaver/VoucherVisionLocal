@@ -14,6 +14,7 @@ restart. Test and scratch runs can override, through app config:
     VVL_DETECTOR_LOCK_PATH  archival_detector.lock.yaml
     VVL_DETECTOR_GPU_LOCK_PATH  detector_gpu.lock.yaml
     VVL_DETECTOR_GPU_BASE_URL   tests: serve the GPU runtime wheels from here
+    VVL_WFO_LOCK_PATH       wfo_backbone.lock.yaml
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from vvl.llama.lock import load_lock
 from vvl.local_models import LocalModelStore
 from vvl.registry.loader import load_local_models
 from vvl.secrets.store import SecretStore
+from vvl.wfo_store import WfoStore
+from vvl.wfo_store import load_lock as load_wfo_lock
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,12 @@ class Runtime:
             lock=lambda: load_detector_gpu_lock(self.config.get("VVL_DETECTOR_GPU_LOCK_PATH")),
             report=lambda: self.system_report(False),
             base_url=self.config.get("VVL_DETECTOR_GPU_BASE_URL"),
+        )
+        # The World Flora Online database for "Include WFO validation" (optional; downloaded at first start).
+        self.wfo = WfoStore(
+            self.jobs,
+            lock=lambda: load_wfo_lock(self.config.get("VVL_WFO_LOCK_PATH")),
+            hf_base_url=self.config.get("VVL_HF_BASE_URL"),
         )
         from vvl.llama.pool import EnginePool
 

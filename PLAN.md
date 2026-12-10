@@ -19,8 +19,9 @@ through a managed llama.cpp server or through the user's own API keys.
   No OpenVINO.
 - All keys live only in the gitignored `PRIVATE.yaml`.
 - Model and engine files live outside the repo (`models_dir` in settings).
-- Enrichment helpers (elevation, World Flora Online) go through the hosted
-  VoucherVisionGO API; WFO can also be an optional local database download.
+- Elevation goes through the hosted VoucherVisionGO API. World Flora Online is
+  looked up in a local database (the server's own file, an optional download
+  that starts by default at first start); nothing goes through VoucherVisionGO.
 - Local models come from a verified registry. Starting families: Qwen3-VL,
   Muse, MiMo, GLM, Mistral, Kimi, Gemma 4. Qwen3-VL is the first test case.
   Nothing is downloaded without an explicit confirmation.
@@ -40,7 +41,7 @@ through a managed llama.cpp server or through the user's own API keys.
 | 1 | GUI, backend skeleton, keys, prompts, system checker, demo engine | built 2026-11-19 (415 tests pass; Linux only, not yet run on Windows or macOS) |
 | 2 | Managed llama.cpp engine, one Qwen3-VL download, real local processing, model-fit recommendations | built 2026-11-19 (570 tests pass; verified on Linux with the Vulkan build and Qwen3-VL 32B Q8; CUDA builds, Windows, and macOS not yet run) |
 | 2b | Engine pool: a model on every graphics card, OCR and parsing models side by side when they fit, two-pass batches when they do not; header resource monitor; sticky bars | built 2026-11-19 (verified on Linux with Qwen3-VL 2B, 8B, and 32B) |
-| 3 | API providers: OpenRouter (replaces Hyperbolic; one key for Claude, GPT, Gemini, Mistral, and others), then native Gemini, Claude, and OpenAI adapters; enrichment through VVGO including a new `/wfo` route, optional local WFO database | OpenRouter backend built 2026-11-20 (docs/API.md section 14; not yet run with a real key); model gallery layout being chosen (scratch_designs/openrouter_gallery); the rest not started |
+| 3 | API providers: OpenRouter (replaces Hyperbolic; one key for Claude, GPT, Gemini, Mistral, and others), then native Gemini, Claude, and OpenAI adapters; enrichment through VVGO including a new `/wfo` route, optional local WFO database | OpenRouter backend built 2026-11-20 (docs/API.md section 14; not yet run with a real key); model gallery layout being chosen (scratch_designs/openrouter_gallery); the rest not started; local World Flora Online database built 2026-12-10 (docs/API.md section 18; the VVGO `/wfo` route is not planned for now) |
 | 4 | Remaining verified model families, one at a time | not started |
 | 5 | Installers with a bundled uv, CI on Windows/macOS/Linux, auto-update | not started |
 

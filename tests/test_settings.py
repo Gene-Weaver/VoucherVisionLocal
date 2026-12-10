@@ -23,7 +23,7 @@ def test_defaults_without_file(client, auth, vvl_env):
     assert body["engine"] == {"variant": "auto", "context_size": "auto", "parallel": "auto", "gpu_devices": "auto",
                               "idle_stop_minutes": 15, "staged_batches": False}
     assert body["selection"] == {"ocr": ["demo:mock"], "parse": "demo:mock"}
-    assert body["enrichment"] == {"elevation": True, "wfo_source": "off"}
+    assert body["enrichment"] == {"elevation": True, "wfo_source": "local"}
     assert body["ui"]["theme"] in settings.THEMES
     assert body["models_dir"] == str(vvl_env["VVL_HOME"] / "models")
     assert body["output_dir"] == str(vvl_env["VVL_HOME"] / "runs")

@@ -486,13 +486,18 @@ export async function mount(panel) {
         el('label', { for: 'includeCop90' }, elevBox, 'Derive elevation from coordinates'), elevNote);
     const enrichStatus = el('div');
     const step2 = step(2, 'Enrichment', el('div', { class: 'options-row' }, wfoCard, elevCard), enrichStatus);
-    let wfoSource = 'vvgo';
+    // World Flora Online is looked up in the local database (GET /v1/wfo), never through VoucherVisionGO.
+    const wfoSource = 'local';
+    const WFO_MISSING_NOTE = 'Download the World Flora Online database on the Setup page to use this.';
 
     function setupEnrichmentToggle(box, card, note, featureName) {
-        const enabled = feature(featureName);
+        return applyEnrichmentToggle(box, card, note, feature(featureName), featureNote(featureName));
+    }
+
+    function applyEnrichmentToggle(box, card, note, enabled, reason) {
         box.disabled = !enabled;
         card.classList.toggle('is-disabled', !enabled);
-        const text = enabled ? null : (featureNote(featureName) || 'Not available');
+        const text = enabled ? null : (reason || 'Not available');
         note.hidden = !text;
         note.textContent = text || '';
         if (text) box.setAttribute('aria-describedby', note.id);
@@ -514,13 +519,22 @@ export async function mount(panel) {
 
     async function loadEnrichment() {
         clear(enrichStatus);
-        const wfoOn = setupEnrichmentToggle(wfoBox, wfoCard, wfoNote, 'enrichment_wfo');
+        // Asked fresh each time: the database can finish downloading, or be removed, while the app is open.
+        let wfoOn = feature('enrichment_wfo');
+        let wfoReason = featureNote('enrichment_wfo') || WFO_MISSING_NOTE;
+        try {
+            const wfo = await api.get('/v1/wfo', { timeoutMs: 15000 });
+            wfoOn = Boolean(wfo && wfo.usable);
+            if (wfo && wfo.state === 'downloading') wfoReason = 'The World Flora Online database is downloading (see the Setup page).';
+            else if (wfo && wfo.state === 'installed' && !wfo.usable) wfoReason = 'The World Flora Online database could not be opened (see the Setup page).';
+            else wfoReason = WFO_MISSING_NOTE;
+        } catch (err) { /* keep what GET /v1/app said at start */ }
+        applyEnrichmentToggle(wfoBox, wfoCard, wfoNote, wfoOn, wfoReason);
         const elevOn = setupEnrichmentToggle(elevBox, elevCard, elevNote, 'enrichment_elevation');
         if (elevOn) elevBox.checked = true;
         try {
             const settings = await loadSettings();
             const enr = (settings && settings.enrichment) || {};
-            if (enr.wfo_source && enr.wfo_source !== 'off') wfoSource = enr.wfo_source;
             if (wfoOn) wfoBox.checked = Boolean(enr.wfo_source && enr.wfo_source !== 'off');
             if (elevOn) elevBox.checked = enr.elevation !== false;
         } catch (err) {
@@ -529,6 +543,8 @@ export async function mount(panel) {
     }
     wfoBox.addEventListener('change', () => saveEnrichment({ wfo_source: wfoBox.checked ? wfoSource : 'off' }));
     elevBox.addEventListener('change', () => saveEnrichment({ elevation: elevBox.checked }));
+    on('wfo-changed', loadEnrichment);
+    on('job-finished', (job) => { if (job && job.kind === 'wfo_download') loadEnrichment(); });
 
     // ------------------------------------------------------------ step 3: prompt
     const promptCurrent = el('span', { class: 'prompt-current-name' }, '—');

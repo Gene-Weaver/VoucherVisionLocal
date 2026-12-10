@@ -4,9 +4,8 @@ Elevation: the public `GET {vvgo}/elevation?lat=&lon=` route (COP90 DEM). No
 key is sent; only the two coordinates leave this computer. Short timeout and
 graceful failure: any problem returns None and the record keeps "".
 
-World Flora Online: not available in Phase 1 (VoucherVisionGO's `/wfo` route
-and the optional local database arrive in Phase 3). `wfo_lookup()` reports
-that instead of calling anything.
+World Flora Online does not go through VoucherVisionGO: it is looked up in a
+local database (vvl/wfo_store.py, vvl/enrichment/wfo_local.py).
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # (connect, read). A cold VoucherVisionGO instance took ~4.7 s to answer in testing.
 ELEVATION_TIMEOUT_SECONDS = (3.05, 8.0)
-WFO_UNAVAILABLE_REASON = "World Flora Online lookups are not available in this version yet."
+WFO_NOT_INSTALLED_REASON = "Download the World Flora Online database on the Setup page to use this."
 _FALLBACK_BASE_URL = "https://vouchervision-go-738307415303.us-central1.run.app"
 
 
@@ -92,8 +91,3 @@ def elevation_for_record(record, **kwargs):
     if lat in (None, "") or lon in (None, ""):
         return None
     return elevation_m(lat, lon, **kwargs)
-
-
-def wfo_lookup(record, source: str = "off") -> dict:
-    """Phase 1 stub: World Flora Online is not available yet."""
-    return {"available": False, "source": source, "reason": WFO_UNAVAILABLE_REASON, "result": None}

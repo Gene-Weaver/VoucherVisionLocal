@@ -37,6 +37,9 @@ def vvl_env(tmp_path, monkeypatch):
     monkeypatch.delenv("VVL_PACKAGED", raising=False)
     # Never the real 2 GB GPU runtime download from a test (tests/test_detector_gpu.py turns it on).
     monkeypatch.setenv("VVL_DETECTOR_GPU", "0")
+    monkeypatch.setenv("VVL_WFO_AUTO_DOWNLOAD", "0")
+    # Nor the checkout's own World Flora Online database (vvl/enrichment/wfo_backbone.db).
+    monkeypatch.setenv("VVL_WFO_LOCAL_COPY", "0")
     return {key: Path(value) for key, value in env.items()}
 
 

@@ -158,7 +158,8 @@ class VoucherVisionProcessor:
     ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "heif", "webp", "bmp", "pdf"}
     MAX_CONTENT_LENGTH = 50 * 1024 * 1024  # 50 MB, room for multi-page PDFs
 
-    def __init__(self, max_concurrent=MAX_CONCURRENT_REQUESTS, detector_factory=None, elevation_lookup=None):
+    def __init__(self, max_concurrent=MAX_CONCURRENT_REQUESTS, detector_factory=None, elevation_lookup=None,
+                 wfo_lookup=None):
         self.throttler = RequestThrottler(max_concurrent)
         # How many collages are built at once: worked out from this computer (vvl/collage_auto.py).
         self.collage_gate = CollageGate()
@@ -172,6 +173,9 @@ class VoucherVisionProcessor:
         self.detector_factory = detector_factory or label_detector.load_detector
         # elevation_lookup(record) -> int | None. Injectable for tests.
         self.elevation_lookup = elevation_lookup or vvgo_client.elevation_for_record
+        # wfo_lookup() -> an object with check_wfo(record, replace_if_success_wfo) and NULL_DICT
+        # (vvl/wfo_store.py), or None while the World Flora Online database is not installed.
+        self.wfo_lookup = wfo_lookup
 
     # ---------------------------------------------------------- helpers --
 
@@ -622,9 +626,17 @@ class VoucherVisionProcessor:
                     ocr, prompt_path, parse_engine, llm_thinking_level=llm_thinking_level)
                 check_cancelled()
 
-                # World Flora Online arrives in Phase 3 (VoucherVisionGO also
-                # returns "" when no WFO lookup is available).
+                # World Flora Online lookup in the local database, as VoucherVisionGO
+                # does it ("" when the database is not installed or WFO is not asked for).
                 WFO = ""
+                wfo = self.wfo_lookup() if (include_wfo and self.wfo_lookup is not None) else None
+                if wfo is not None and isinstance(vv_results, dict):
+                    try:
+                        WFO = wfo.check_wfo(vv_results, replace_if_success_wfo=False)
+                        logger.info("WFO Record: %s", WFO)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.error("WFO lookup failed: %s", exc)
+                        WFO = dict(wfo.NULL_DICT)
 
                 results = OrderedDict([
                     ("filename", original_filename),

@@ -7,8 +7,9 @@
 //   Step 2  A checklist of only the steps that choice needs, each with one action.
 //
 // Everything here reuses the routes and helpers the other tabs use. Apart from
-// the label detector, which downloads by itself at first start, nothing is
-// installed or downloaded without a click.
+// the label detector and the optional World Flora Online database, which
+// download by themselves at first start, nothing is installed or downloaded
+// without a click.
 
 import { api, plainError, toast } from '../api.js';
 import { el, icon, replace, externalLink, fmtBytes, fmtMemory } from '../dom.js';
@@ -44,6 +45,7 @@ const ENGINE_KIND = 'engine_install';
 const DOWNLOAD_KIND = 'model_download';
 const DETECTOR_KIND = 'detector_download';
 const GPU_KIND = 'detector_gpu_download';
+const WFO_KIND = 'wfo_download';
 const LOW_DISK_BYTES = 20e9;
 
 /** How well local models will run, in plain words. {status, text} */
@@ -94,6 +96,7 @@ export async function mount(panel) {
         engine: null,         // GET /v1/engine
         families: null,       // GET /v1/models -> local.families
         detector: null,       // GET /v1/detector
+        wfo: null,            // GET /v1/wfo
         changelog: null,      // GET /v1/changelog
     };
     const failed = {};        // source -> error, when its last load failed
@@ -103,6 +106,7 @@ export async function mount(panel) {
         modelBusy: false, modelProblem: null,
         detectorBusy: false, detectorProblem: null,
         gpuBusy: false, gpuProblem: null,
+        wfoBusy: false, wfoProblem: null,
         folderOpen: false, outputOpen: false, choosing: null,
     };
     let update = { status: 'unavailable' };
@@ -129,6 +133,7 @@ export async function mount(panel) {
         system: (refresh = false) => loadSource('system', () => api.get('/v1/system', { query: refresh ? { refresh: '1' } : undefined, timeoutMs: 120000 })),
         engine: () => loadSource('engine', () => api.get('/v1/engine', { timeoutMs: 30000 })),
         detector: () => loadSource('detector', () => api.get('/v1/detector', { timeoutMs: 15000 })),
+        wfo: () => loadSource('wfo', () => api.get('/v1/wfo', { timeoutMs: 15000 })),
         changelog: () => loadSource('changelog', () => api.get('/v1/changelog', { timeoutMs: 15000 })),
         models: () => loadSource('families', async () => {
             const models = await api.get('/v1/models', { timeoutMs: 60000 });
@@ -138,7 +143,7 @@ export async function mount(panel) {
 
     async function loadAll() {
         await loaders.settings();
-        const work = [loaders.providers(), loaders.system(), loaders.detector(), loaders.changelog(), refreshJobs()];
+        const work = [loaders.providers(), loaders.system(), loaders.detector(), loaders.wfo(), loaders.changelog(), refreshJobs()];
         if (wantsLocal()) work.push(loaders.engine(), loaders.models());
         await Promise.all(work);
     }
@@ -168,6 +173,7 @@ export async function mount(panel) {
     const modelProgress = progressView('Model download progress');
     const detectorProgress = progressView('Label detector download progress');
     const gpuProgress = progressView('GPU runtime download progress');
+    const wfoProgress = progressView('World Flora Online database download progress');
 
     // ------------------------------------------------------------ actions
     async function choose(usage) {
@@ -282,6 +288,39 @@ export async function mount(panel) {
         } finally {
             ui.gpuBusy = false;
             await loaders.detector();
+            render();
+        }
+    }
+
+    async function installWfo() {
+        ui.wfoBusy = true;
+        ui.wfoProblem = null;
+        render();
+        try {
+            const res = await api.post('/v1/wfo/install', {}, { timeoutMs: 60000 });
+            if (res && res.job) trackJob(res.job);
+        } catch (err) {
+            ui.wfoProblem = plainError(err);
+        } finally {
+            ui.wfoBusy = false;
+            await loaders.wfo();
+            render();
+        }
+    }
+
+    async function removeWfo() {
+        ui.wfoBusy = true;
+        ui.wfoProblem = null;
+        render();
+        try {
+            await api.del('/v1/wfo', { timeoutMs: 60000 });
+            toast('The World Flora Online database was removed.');
+        } catch (err) {
+            ui.wfoProblem = plainError(err);
+        } finally {
+            ui.wfoBusy = false;
+            await Promise.all([loaders.wfo(), refreshJobs()]);
+            emit('wfo-changed');
             render();
         }
     }
@@ -429,6 +468,47 @@ export async function mount(panel) {
         }
         return { id: 'gpu', status: 'todo', title, text: `Download the GPU runtime (${size}). Until then, the CPU is used.`, tip,
             action: button('Download', installGpu), required: false };
+    }
+
+    /** The World Flora Online database: optional, and downloaded by default at first start. */
+    function wfoItem() {
+        const title = 'World Flora Online database';
+        if (!data.wfo) return { ...loadingItem('wfo', title, 'wfo', loaders.wfo), required: false };
+        const w = data.wfo;
+        const job = activeJob(WFO_KIND);
+        const size = fmtBytes(w.download_bytes);
+        const disk = fmtBytes(w.size_bytes);
+        const release = w.wfo_title || `World Flora Online ${w.wfo_release}`;
+        const tip = 'Optional. Checks each scientific name against the World Flora Online plant list when '
+            + '"Include WFO validation" is on, the same way the VoucherVisionGO server does. '
+            + `${release} (public domain, CC0). It is looked up on this computer; no names are sent anywhere.`;
+        if (job || ui.wfoBusy || w.state === 'downloading') {
+            if (job) wfoProgress.update(job);
+            return { id: 'wfo', status: 'working', title, text: `Downloading the World Flora Online database (${size})…`,
+                tip: `${tip} Until it is ready, WFO validation is skipped.`, extra: job ? wfoProgress.node : null,
+                action: job ? button('Cancel', removeWfo, { primary: false }) : null, required: false };
+        }
+        if (ui.wfoProblem) {
+            return { id: 'wfo', status: 'problem', title, text: ui.wfoProblem, tip, action: button('Try again', installWfo), required: false };
+        }
+        if (w.state === 'installed' && !w.usable) {
+            return { id: 'wfo', status: 'problem', title, text: 'The database is downloaded but could not be opened, so WFO validation is skipped.',
+                tip: w.load_error || tip, action: button('Remove', removeWfo, { primary: false }), required: false };
+        }
+        if (w.state === 'installed') {
+            // A source checkout's own copy (vvl/enrichment/) is used as it is; Remove only stops using it.
+            return { id: 'wfo', status: 'done', title, text: `Ready (${release}, ${disk}).`, tip,
+                path: w.local_copy ? w.path : null,
+                action: button(w.local_copy ? 'Stop using' : 'Remove', removeWfo, { primary: false }), required: false };
+        }
+        if (w.state === 'error') {
+            const e = jobError(w.job);
+            return { id: 'wfo', status: 'problem', title, text: `The download stopped: ${e.message} WFO validation is skipped.`, tip: e.hint || tip,
+                action: button('Try again', installWfo), required: false };
+        }
+        return { id: 'wfo', status: 'todo', title,
+            text: `Optional: download the World Flora Online database (${size}, ${disk} on disk) to use "Include WFO validation".`,
+            tip, action: button('Download', installWfo), required: false };
     }
 
     function keyItem() {
@@ -630,7 +710,7 @@ export async function mount(panel) {
 
     function items() {
         // The app, Python and the label detector are needed whatever the choice, so they show before it.
-        const list = [appItem(), pythonItem(), detectorItem(), gpuItem(), outputItem()].filter(Boolean);
+        const list = [appItem(), pythonItem(), detectorItem(), gpuItem(), wfoItem(), outputItem()].filter(Boolean);
         if (wantsCloud()) list.push(keyItem(), pickItem());
         if (wantsLocal()) list.push(systemItem(), folderItem(), engineItem(), modelItem());
         return list;
@@ -797,7 +877,7 @@ export async function mount(panel) {
     // ------------------------------------------------------------ events
     let lastJobsKey = '';
     on('jobs-changed', (jobs) => {
-        const key = (jobs || []).filter((j) => [ENGINE_KIND, DOWNLOAD_KIND, DETECTOR_KIND, GPU_KIND].includes(j.kind)).map((j) => `${j.id}:${j.state}`).join('|');
+        const key = (jobs || []).filter((j) => [ENGINE_KIND, DOWNLOAD_KIND, DETECTOR_KIND, GPU_KIND, WFO_KIND].includes(j.kind)).map((j) => `${j.id}:${j.state}`).join('|');
         if (key !== lastJobsKey) {
             lastJobsKey = key;
             render();
@@ -811,8 +891,15 @@ export async function mount(panel) {
         if (d) modelProgress.update(d);
         if (det) detectorProgress.update(det);
         if (gpu) gpuProgress.update(gpu);
+        const wfo = activeJob(WFO_KIND);
+        if (wfo) wfoProgress.update(wfo);
     });
     on('job-finished', async (job) => {
+        if (job && job.kind === WFO_KIND) {
+            await loaders.wfo();
+            render();
+            return;
+        }
         if (job && (job.kind === DETECTOR_KIND || job.kind === GPU_KIND)) {
             await loaders.detector();
             render();

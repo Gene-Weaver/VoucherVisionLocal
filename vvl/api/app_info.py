@@ -13,7 +13,7 @@ from flask import Blueprint, current_app, jsonify
 import vvl
 from vvl import changelog, paths, settings
 from vvl.api.common import runtime, secret_store, settings_file
-from vvl.enrichment.vvgo_client import WFO_UNAVAILABLE_REASON
+from vvl.enrichment.vvgo_client import WFO_NOT_INSTALLED_REASON
 from vvl.engines import API_UNAVAILABLE_REASON
 
 logger = logging.getLogger(__name__)
@@ -27,12 +27,22 @@ FEATURES = {
     "engine_install": True,
     "model_download": True,
     "enrichment_elevation": True,
+    # True once the World Flora Online database is downloaded (see features()).
     "enrichment_wfo": False,
 }
 
-FEATURE_NOTES = {
-    "enrichment_wfo": WFO_UNAVAILABLE_REASON,
-}
+
+def features() -> tuple[dict, dict]:
+    """The feature flags and, for each one that is off, the reason."""
+    flags, notes = dict(FEATURES), {}
+    try:
+        flags["enrichment_wfo"] = runtime().wfo.available()
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not read the World Flora Online database state.")
+    if not flags["enrichment_wfo"]:
+        notes["enrichment_wfo"] = WFO_NOT_INSTALLED_REASON
+    return flags, notes
+
 
 SHUTDOWN_DELAY_SECONDS = 0.25
 
@@ -40,6 +50,7 @@ SHUTDOWN_DELAY_SECONDS = 0.25
 @bp.get("/v1/app")
 def app_info():
     current = settings.load(settings_file())
+    flags, notes = features()
     return jsonify({
         "name": vvl.APP_NAME,
         "version": vvl.__version__,
@@ -58,8 +69,8 @@ def app_info():
             "prompts_builtin": str(paths.prompts_builtin_dir()),
             "prompts_user": str(paths.prompts_user_dir()),
         },
-        "features": dict(FEATURES),
-        "feature_notes": dict(FEATURE_NOTES),
+        "features": flags,
+        "feature_notes": notes,
     })
 
 
