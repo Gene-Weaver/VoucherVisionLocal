@@ -56,8 +56,8 @@ module.exports = async function poolBatch(t) {
   })()`);
   await sleep(500);
   const started = Date.now();
-  await js(`document.getElementById('imageFolderInput').closest('[role="tabpanel"]').querySelector('button.button').click(); true`);
-  const panel = `document.getElementById('imageFolderInput').closest('[role="tabpanel"]')`;
+  await js(`document.getElementById('step4RunBtn').click(); true`);
+  const panel = `document.querySelector('.step4-batch-area')`;
   const text = `((${panel}.querySelector('.progress-text') || {}).textContent || '')`;
   const seen = [];
   const shots = new Set();

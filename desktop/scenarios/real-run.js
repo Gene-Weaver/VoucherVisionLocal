@@ -55,7 +55,7 @@ module.exports = async function realRun(t) {
   async function run(tag, shots) {
     const seen = [];
     const started = Date.now();
-    await js(`document.getElementById('fileInput').closest('[role="tabpanel"]').querySelector('button.button').click(); true`);
+    await js(`document.getElementById('step4RunBtn').click(); true`);
     const taken = new Set();
     for (;;) {
       if (await js(finished).catch(() => false)) break;

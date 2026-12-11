@@ -2,6 +2,10 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [Unreleased]
+
+- **Redesigned Step 4 (Input)**: Switched to a 3-pane layout with a left source rail (`Single` and `Batch`), clickable file/URL lists, a collapsible `Save to` drawer in the bottom action bar, and a uniform right-hand Specimen Preview across all 5 input types (with backend proxy preview for remote URLs, PDF page stepping, and TIFF/HEIC support).
+
 ## [0.3.1017] - 2026-12-10
 
 - **World Flora Online validation**: "Include WFO validation" now works on this computer. The World Flora Online plant list (December 2025, 189 MB download, 703 MB on disk) downloads at first start and can be removed on the Setup page. Results match the VoucherVisionGO server and appear in each result's JSON and in the Viewer.

@@ -5,8 +5,8 @@ from flask import Flask
 
 def register_blueprints(app: Flask) -> None:
     from vvl.api import (app_info, detector, engine, generation, jobs, keys, metrics, models, openrouter, outputs,
-                         prompts_routes, settings_routes, system, url_names, viewer, wfo)
+                         preview, prompts_routes, settings_routes, system, url_names, viewer, wfo)
 
     for module in (app_info, system, keys, models, settings_routes, prompts_routes, engine, jobs, metrics,
-                   url_names, generation, openrouter, detector, outputs, viewer, wfo):
+                   url_names, generation, openrouter, detector, outputs, preview, viewer, wfo):
         app.register_blueprint(module.bp)

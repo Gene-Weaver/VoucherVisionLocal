@@ -1,10 +1,10 @@
 // VVL tab: choose models, enrichment and a prompt, process images, view results.
 // Modeled on the VoucherVisionGO page; model lists come from GET /v1/models.
 
-import { api, ApiError, describeError, inlineError, toast, toastError } from '../api.js';
+import { api, ApiError, describeError, inlineError, plainError, toast, toastError } from '../api.js';
 import {
     el, icon, infoTip, clear, replace, stateBox, prefs, openModal, copyText, downloadBlob, downloadText,
-    base64ToBlob, externalLink, fmtClock,
+    base64ToBlob, externalLink, fmtBytes, fmtClock,
 } from '../dom.js';
 import { on, emit, feature, featureNote, loadSettings, updateCachedSettings, gotoTab, plainReason } from '../state.js';
 import { tabStrip, modeToggle } from '../widgets.js';
@@ -764,14 +764,32 @@ export async function mount(panel) {
     const existingPickerWrap = el('span', { class: 'output-existing-wrap' }, existingSelect);
     const replaceWrap = el('div', { class: 'output-row output-replace-row' }, outputReplaceLabel, outputSafeHint);
 
+    const outputDirShort = el('span', { class: 'step4-save-path mono' }, '…');
+    const outputDrawerBtn = el('button', {
+        type: 'button', class: 'button-secondary button-small', 'aria-expanded': 'false',
+        onclick: () => toggleOutputDrawer(),
+    }, 'Change ▾');
+    const outputOpenBarHost = el('span', { class: 'inline-host' });
+
+    function shortOutputPath(dir, preview) {
+        const cleanDir = String(dir || '').replace(/[\\/]+$/, '');
+        if (!cleanDir) return preview || 'unknown';
+        const parts = cleanDir.split(/[\\/]/).filter(Boolean);
+        const tail = parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : cleanDir;
+        return preview ? `${tail}/${preview}` : tail;
+    }
+
     function showOutputChoice() {
         const isExisting = outputMode === 'existing';
         existingPickerWrap.hidden = !isExisting;
         replaceWrap.hidden = !isExisting;
         outputName.placeholder = isExisting ? 'folder name' : 'optional name';
-        outputPreview.textContent = folderPreview(outputName.value, isExisting);
+        const preview = folderPreview(outputName.value, isExisting);
+        outputPreview.textContent = preview;
         outputWarning.hidden = !(isExisting && outputReplace.checked);
         outputSafeHint.hidden = !(isExisting && !outputReplace.checked);
+        outputDirShort.textContent = shortOutputPath(outputState.dir, preview);
+        outputDirShort.title = outputState.dir ? `${outputState.dir}/${preview}` : preview;
         renderExistingDropdown();
     }
 
@@ -794,6 +812,7 @@ export async function mount(panel) {
             };
             outputDir.textContent = outputState.dir || 'unknown';
             replace(outputOpenHost, openFolderButton(outputState.dir, 'Open'));
+            replace(outputOpenBarHost, openFolderButton(outputState.dir, 'Open'));
             for (const item of OUTPUT_TYPES) {
                 if (!item.required && outputTypeBoxes[item.key]) {
                     outputTypeBoxes[item.key].checked = outputState.output_types[item.key] !== false;
@@ -808,7 +827,7 @@ export async function mount(panel) {
         if (!detail || detail.source !== 'vvl') loadOutputDir();
     });
 
-    const outputBar = el('div', { class: 'output-bar' },
+    const outputBar = el('div', { class: 'output-bar step4-dest-drawer', hidden: true },
         el('div', { class: 'output-row' },
             el('span', { class: 'output-label' }, 'Save to', infoTip('Base folder where run folders are stored.', 'start')),
             outputDir,
@@ -825,8 +844,13 @@ export async function mount(panel) {
             el('span', { class: 'output-label' }, 'Outputs', infoTip('JSON is always saved. Other folders are optional.', 'start')),
             outputTypeRow),
         el('div', { class: 'output-row output-row-preview' }, el('span', { class: 'output-label' }, 'This run'), outputPreview),
-        outputWarning,
-        outputSaved);
+        outputWarning);
+    function toggleOutputDrawer(force) {
+        const open = typeof force === 'boolean' ? force : outputBar.hidden;
+        outputBar.hidden = !open;
+        outputDrawerBtn.setAttribute('aria-expanded', String(open));
+        outputDrawerBtn.textContent = open ? 'Done ▴' : 'Change ▾';
+    }
     showOutputChoice();
     loadOutputDir();
 
@@ -835,6 +859,7 @@ export async function mount(panel) {
         const isExisting = outputMode === 'existing';
         const name = outputName.value.trim();
         if (isExisting && !name) {
+            toggleOutputDrawer(true);
             toast('Select or name a folder to add to.', 'warning');
             outputName.focus();
             return null;
@@ -1183,31 +1208,216 @@ export async function mount(panel) {
         }
     }
 
-    // ------------------------------------------------------------ step 4: inputs
-    const previewArea = el('div', { class: 'step4-preview-area' }, el('p', { class: 'no-image-msg' }, 'No image'));
-    let previewUrl = null;
+    // ------------------------------------------------------------ step 4: inputs (3-pane studio)
+    const previewStatusBadge = el('span', { class: 'step4-preview-badge', hidden: true });
+    const previewCanvas = el('div', { class: 'step4-preview-canvas' }, el('p', { class: 'no-image-msg' }, 'No image selected'));
+    const previewFname = el('div', { class: 'step4-preview-fname' });
+    const previewMeta = el('div', { class: 'step4-preview-meta' });
+    const previewZoomBtn = el('button', { type: 'button', class: 'button-secondary button-small', hidden: true }, 'Zoom');
+    const previewFoot = el('div', { class: 'step4-preview-foot', hidden: true },
+        el('div', { class: 'step4-preview-info' }, previewFname, previewMeta),
+        previewZoomBtn);
+    const previewPane = el('div', { class: 'step4-preview' },
+        el('div', { class: 'step4-preview-head' }, el('h4', null, 'Preview'), previewStatusBadge),
+        previewCanvas,
+        previewFoot);
 
-    function showPreview(file) {
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
-        previewUrl = null;
-        if (!file) {
-            replace(previewArea, el('p', { class: 'no-image-msg' }, 'No image'));
-            return;
+    let previewObjectUrl = null;
+    let previewAbort = null;
+    let previewToken = 0;
+    let previewZoomTarget = null;
+    const pdfPreviewCache = new Map(); // `${fileKey}:${page}` -> response
+
+    previewZoomBtn.addEventListener('click', () => {
+        if (previewZoomTarget) zoomImage(previewZoomTarget.src, previewZoomTarget.title);
+    });
+
+    function resetPreviewResources() {
+        previewToken += 1;
+        if (previewAbort) {
+            previewAbort.abort();
+            previewAbort = null;
         }
-        if (!(file.type || '').startsWith('image/')) {
-            replace(previewArea, el('p', { class: 'no-image-msg' }, file.name));
-            return;
+        if (previewObjectUrl) {
+            URL.revokeObjectURL(previewObjectUrl);
+            previewObjectUrl = null;
         }
-        previewUrl = URL.createObjectURL(file);
-        const img = el('img', { src: previewUrl, alt: `Preview of ${file.name}`, onclick: () => zoomImage(previewUrl, file.name) });
-        img.addEventListener('error', () => replace(previewArea, el('p', { class: 'no-image-msg' }, `${file.name} (no preview)`)));
-        replace(previewArea, img);
+        previewZoomTarget = null;
+        return previewToken;
     }
 
-    // Image URL
+    function setPreviewBadge(text, kind = '') {
+        if (!text) {
+            previewStatusBadge.hidden = true;
+            previewStatusBadge.textContent = '';
+            previewStatusBadge.className = 'step4-preview-badge';
+            return;
+        }
+        previewStatusBadge.hidden = false;
+        previewStatusBadge.textContent = text;
+        previewStatusBadge.className = `step4-preview-badge${kind ? ` is-${kind}` : ''}`;
+    }
+
+    function previewStepper(index, total, onStep) {
+        if (!(total > 1)) return null;
+        const prev = el('button', { type: 'button', 'aria-label': 'Previous preview', onclick: () => onStep(-1) }, '‹');
+        const next = el('button', { type: 'button', 'aria-label': 'Next preview', onclick: () => onStep(1) }, '›');
+        return el('div', { class: 'step4-preview-nav' }, prev, el('span', null, `${index + 1} / ${total}`), next);
+    }
+
+    function showPreviewEmpty(message = 'No image selected') {
+        resetPreviewResources();
+        setPreviewBadge('');
+        replace(previewCanvas, el('p', { class: 'no-image-msg' }, message));
+        previewFoot.hidden = true;
+        previewZoomBtn.hidden = true;
+    }
+
+    function showPreviewLoading(name, meta, nav = null) {
+        setPreviewBadge('Loading…', 'info');
+        replace(previewCanvas,
+            el('div', { class: 'step4-preview-loading' },
+                el('span', { class: 'spinner', 'aria-hidden': 'true' }),
+                el('span', null, 'Loading preview…')),
+            nav);
+        previewFname.textContent = name || '';
+        previewFname.title = name || '';
+        previewMeta.textContent = meta || '';
+        previewFoot.hidden = !name;
+        previewZoomBtn.hidden = true;
+    }
+
+    function showPreviewImage({ src, name, meta, badge, badgeKind = 'ok', nav = null }) {
+        previewZoomTarget = { src, title: name || 'Specimen preview' };
+        setPreviewBadge(badge, badgeKind);
+        const img = el('img', {
+            src,
+            alt: `Preview of ${name || 'specimen'}`,
+            title: 'Click to enlarge',
+            onclick: () => zoomImage(src, name || 'Specimen preview'),
+        });
+        replace(previewCanvas, img, nav);
+        previewFname.textContent = name || '';
+        previewFname.title = name || '';
+        previewMeta.textContent = meta || '';
+        previewFoot.hidden = !(name || meta);
+        previewZoomBtn.hidden = false;
+        return img;
+    }
+
+    function showPreviewError({ name, reason, onRetry = null, nav = null }) {
+        setPreviewBadge('Unavailable', 'warn');
+        replace(previewCanvas,
+            el('div', { class: 'step4-preview-error' },
+                icon('alert', { size: 20 }),
+                el('strong', null, 'Could not load preview'),
+                el('p', null, reason || 'This image could not be loaded for preview.'),
+                onRetry ? el('button', { type: 'button', class: 'button-secondary button-small', onclick: onRetry }, 'Retry') : null),
+            nav);
+        previewFname.textContent = name || '';
+        previewFname.title = name || '';
+        previewMeta.textContent = '';
+        previewFoot.hidden = !name;
+        previewZoomBtn.hidden = true;
+    }
+
+    async function previewFileViaBackend(file, { page = null, nav = null, token, onPdfMeta = null }) {
+        const controller = new AbortController();
+        previewAbort = controller;
+        const fd = new FormData();
+        fd.append('file', file, file.name);
+        if (page !== null) fd.append('page', String(page));
+        try {
+            const res = await api.postForm('/v1/preview-file', fd, { timeoutMs: 30000, signal: controller.signal, background: true });
+            if (token !== previewToken) return;
+            if (!res || !res.data_url) throw new Error('The server returned an empty preview.');
+            if (page !== null && typeof onPdfMeta === 'function') onPdfMeta(res);
+            const dims = res.width && res.height ? `${res.width} × ${res.height}` : '';
+            const size = file.size ? fmtBytes(file.size) : '';
+            const meta = [res.format, dims, size].filter(Boolean).join(' · ');
+            const badge = res.page_count ? `Page ${(res.page || 0) + 1} of ${res.page_count}` : 'Local file';
+            const updatedNav = res.page_count > 1
+                ? previewStepper(res.page || 0, res.page_count, (delta) => stepPdfPage(delta))
+                : nav;
+            showPreviewImage({ src: res.data_url, name: file.name, meta, badge, badgeKind: res.page_count ? 'info' : 'ok', nav: updatedNav });
+        } catch (err) {
+            if (token !== previewToken || controller.signal.aborted) return;
+            showPreviewError({ name: file.name, reason: plainError(err), nav });
+        }
+    }
+
+    function showLocalFilePreview(file, { nav = null } = {}) {
+        const token = resetPreviewResources();
+        if (!file) {
+            showPreviewEmpty();
+            return;
+        }
+        const extNeedsBackend = /\.(tiff?|heic|heif)$/i.test(file.name);
+        const isBrowserImage = (file.type || '').startsWith('image/') && !extNeedsBackend;
+        const size = file.size ? fmtBytes(file.size) : '';
+        if (!isBrowserImage) {
+            showPreviewLoading(file.name, size, nav);
+            previewFileViaBackend(file, { nav, token });
+            return;
+        }
+        previewObjectUrl = URL.createObjectURL(file);
+        const url = previewObjectUrl;
+        const img = showPreviewImage({ src: url, name: file.name, meta: size, badge: 'Local file', badgeKind: 'ok', nav });
+        img.addEventListener('load', () => {
+            if (token !== previewToken) return;
+            const dims = img.naturalWidth && img.naturalHeight ? `${img.naturalWidth} × ${img.naturalHeight}` : '';
+            previewMeta.textContent = [dims, size].filter(Boolean).join(' · ');
+        });
+        img.addEventListener('error', () => {
+            if (token !== previewToken) return;
+            showPreviewLoading(file.name, size, nav);
+            previewFileViaBackend(file, { nav, token });
+        });
+    }
+
+    async function showRemoteUrlPreview(url, { label = '', nav = null, refresh = false } = {}) {
+        const token = resetPreviewResources();
+        const clean = String(url || '').trim();
+        if (!isHttpUrl(clean)) {
+            showPreviewEmpty('Enter a valid http(s) image URL');
+            return;
+        }
+        const displayName = label || clean;
+        showPreviewLoading(displayName, 'Fetching via backend proxy…', nav);
+        const controller = new AbortController();
+        previewAbort = controller;
+        try {
+            const res = await api.post('/v1/preview-url', { url: clean, refresh },
+                { timeoutMs: 30000, signal: controller.signal, background: true });
+            if (token !== previewToken) return;
+            if (!res || !res.data_url) throw new Error('The server returned an empty preview.');
+            const dims = res.width && res.height ? `${res.width} × ${res.height}` : '';
+            const meta = [res.format, dims, res.cached ? 'Cached' : 'Via proxy'].filter(Boolean).join(' · ');
+            showPreviewImage({
+                src: res.data_url,
+                name: label || res.filename || clean,
+                meta,
+                badge: 'Via proxy',
+                badgeKind: 'info',
+                nav,
+            });
+        } catch (err) {
+            if (token !== previewToken || controller.signal.aborted) return;
+            showPreviewError({
+                name: displayName,
+                reason: plainError(err),
+                nav,
+                onRetry: () => showRemoteUrlPreview(clean, { label, nav, refresh: true }),
+            });
+        }
+    }
+
+    // ---- Image URL
     const urlInput = el('input', { type: 'url', id: 'imageUrl', placeholder: 'https://…', 'aria-label': 'Image URL', autocomplete: 'off', spellcheck: 'false' });
     let namingUrl = false;
-    const urlRun = runButton('Run', async () => {
+    let urlPreviewTimer = null;
+
+    async function triggerUrlRun() {
         const url = urlInput.value.trim();
         if (!isHttpUrl(url)) {
             toast('Enter a valid image URL.', 'warning');
@@ -1225,41 +1435,163 @@ export async function mount(panel) {
             namingUrl = false;
         }
         runSingle({ url, fileName }, fileName || url, NO_TIMEOUT);
-    });
+    }
+
+    function scheduleUrlPreview(immediate = false) {
+        if (urlPreviewTimer) clearTimeout(urlPreviewTimer);
+        urlPreviewTimer = null;
+        const url = urlInput.value.trim();
+        if (!url) {
+            if (activeInputTab === 'url') showPreviewEmpty('Paste an image URL to preview');
+            return;
+        }
+        if (!isHttpUrl(url)) return;
+        const run = () => {
+            if (activeInputTab === 'url') showRemoteUrlPreview(url);
+        };
+        if (immediate) run();
+        else urlPreviewTimer = setTimeout(run, 550);
+    }
+
+    urlInput.addEventListener('input', () => scheduleUrlPreview(false));
+    urlInput.addEventListener('paste', () => setTimeout(() => scheduleUrlPreview(true), 20));
     urlInput.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') urlRun.click();
+        if (ev.key === 'Enter') triggerUrlRun();
     });
-    const urlPanel = el('div', null,
-        el('div', { class: 'form-group' }, urlInput,
+    const urlPanel = el('div', { class: 'step4-pane-body' },
+        el('div', { class: 'form-group' },
+            el('label', { for: 'imageUrl' }, 'Image URL'),
+            el('div', { class: 'step4-url-row' },
+                urlInput,
+                el('button', { type: 'button', class: 'button-secondary button-small', onclick: () => scheduleUrlPreview(true) }, 'Preview')),
             el('div', { class: 'example-urls' }, el('span', null, 'Try:'),
-                EXAMPLE_URLS.map(([name, url]) => el('button', { type: 'button', class: 'link-button', onclick: () => { urlInput.value = url; } }, name)))),
-        urlRun);
+                EXAMPLE_URLS.map(([name, url]) => el('button', {
+                    type: 'button', class: 'link-button',
+                    onclick: () => {
+                        urlInput.value = url;
+                        scheduleUrlPreview(true);
+                    },
+                }, name)))));
 
-    // File upload
-    const fileInput = el('input', { type: 'file', id: 'fileInput', accept: 'image/*,.heic,.heif,.tif,.tiff', onchange: () => showPreview(fileInput.files[0]) });
-    const filePanel = el('div', null,
-        el('div', { class: 'form-group' }, fileInput),
-        runButton('Run', () => {
-            const file = fileInput.files[0];
-            if (!file) {
-                toast('Select an image first.', 'warning');
-                return;
-            }
-            runSingle({ file }, file.name, NO_TIMEOUT);
-        }));
+    // ---- Local image upload
+    let singleImageFile = null;
+    const fileInput = el('input', { type: 'file', id: 'fileInput', accept: 'image/*,.heic,.heif,.tif,.tiff' });
+    const fileSummary = el('p', { class: 'help-text step4-picked-info' }, 'JPG, PNG, TIFF, HEIC, WebP, or BMP.');
+    function setSingleImage(file) {
+        singleImageFile = file || null;
+        fileSummary.textContent = singleImageFile
+            ? `${singleImageFile.name}${singleImageFile.size ? ` (${fmtBytes(singleImageFile.size)})` : ''}`
+            : 'JPG, PNG, TIFF, HEIC, WebP, or BMP.';
+        updateRunActionBar();
+        if (activeInputTab === 'file') {
+            if (singleImageFile) showLocalFilePreview(singleImageFile);
+            else showPreviewEmpty('Choose or drop an image');
+        }
+    }
+    fileInput.addEventListener('change', () => setSingleImage(fileInput.files[0] || null));
+    const singleDropZone = el('div', { class: 'folder-drop-zone step4-drop-compact' },
+        el('p', null, 'Drop an image here or choose a file'),
+        fileInput,
+        fileSummary);
+    for (const name of ['dragenter', 'dragover']) {
+        singleDropZone.addEventListener(name, (ev) => { ev.preventDefault(); singleDropZone.classList.add('drag-over'); });
+    }
+    singleDropZone.addEventListener('dragleave', () => singleDropZone.classList.remove('drag-over'));
+    singleDropZone.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        singleDropZone.classList.remove('drag-over');
+        const dropped = [...(ev.dataTransfer.files || [])].find((f) => (f.type || '').startsWith('image/') || IMAGE_NAME_RE.test(f.name));
+        if (dropped) setSingleImage(dropped);
+    });
+    const filePanel = el('div', { class: 'step4-pane-body' }, singleDropZone);
 
-    // PDF
-    const pdfInput = el('input', { type: 'file', id: 'pdfInput', accept: '.pdf,application/pdf', onchange: () => showPreview(pdfInput.files[0]) });
-    const pdfPanel = el('div', null,
-        el('div', { class: 'form-group' }, el('label', { for: 'pdfInput' }, 'PDF file', infoTip('Each page runs as a separate image.')), pdfInput),
-        runButton('Run', () => {
-            const file = pdfInput.files[0];
-            if (!file) {
-                toast('Select a PDF first.', 'warning');
-                return;
-            }
-            runSingle({ file }, file.name, NO_TIMEOUT);
-        }));
+    // ---- PDF upload
+    let pdfFile = null;
+    let pdfPageIndex = 0;
+    let pdfPageCount = 0;
+    const pdfInput = el('input', { type: 'file', id: 'pdfInput', accept: '.pdf,application/pdf' });
+    const pdfSummary = el('p', { class: 'help-text step4-picked-info' }, 'Each page runs as a separate image.');
+    const pdfRailBadge = el('span', { class: 'step4-rail-badge', hidden: true });
+
+    function previewPdfPage(pageIdx) {
+        if (!pdfFile) {
+            showPreviewEmpty('Choose a PDF document');
+            return;
+        }
+        const safeIdx = pdfPageCount > 0 ? Math.max(0, Math.min(pdfPageCount - 1, pageIdx)) : Math.max(0, pageIdx);
+        pdfPageIndex = safeIdx;
+        const key = `${pdfFile.name}:${pdfFile.size}:${pdfFile.lastModified}:${safeIdx}`;
+        const cached = pdfPreviewCache.get(key);
+        if (cached) {
+            resetPreviewResources();
+            const nav = cached.page_count > 1 ? previewStepper(safeIdx, cached.page_count, (d) => stepPdfPage(d)) : null;
+            const dims = cached.width && cached.height ? `${cached.width} × ${cached.height}` : '';
+            showPreviewImage({
+                src: cached.data_url,
+                name: pdfFile.name,
+                meta: ['PDF', dims, fmtBytes(pdfFile.size)].filter(Boolean).join(' · '),
+                badge: `Page ${safeIdx + 1} of ${cached.page_count}`,
+                badgeKind: 'info',
+                nav,
+            });
+            return;
+        }
+        const token = resetPreviewResources();
+        const nav = pdfPageCount > 1 ? previewStepper(safeIdx, pdfPageCount, (d) => stepPdfPage(d)) : null;
+        showPreviewLoading(pdfFile.name, `Rendering page ${safeIdx + 1}…`, nav);
+        previewFileViaBackend(pdfFile, {
+            page: safeIdx,
+            nav,
+            token,
+            onPdfMeta: (res) => {
+                pdfPreviewCache.set(key, res);
+                if (pdfPreviewCache.size > 24) pdfPreviewCache.delete(pdfPreviewCache.keys().next().value);
+                pdfPageCount = Number(res.page_count) || 0;
+                if (pdfPageCount > 0) {
+                    pdfSummary.textContent = `${pdfFile.name} · ${pdfPageCount} page${pdfPageCount === 1 ? '' : 's'} (${fmtBytes(pdfFile.size)})`;
+                    pdfRailBadge.textContent = `${pdfPageCount}p`;
+                    pdfRailBadge.hidden = false;
+                }
+                updateRunActionBar();
+            },
+        });
+    }
+
+    function stepPdfPage(delta) {
+        if (!pdfFile || pdfPageCount <= 1) return;
+        previewPdfPage((pdfPageIndex + delta + pdfPageCount) % pdfPageCount);
+    }
+
+    function setPdfFile(file) {
+        pdfFile = file || null;
+        pdfPageIndex = 0;
+        pdfPageCount = 0;
+        pdfRailBadge.hidden = true;
+        pdfSummary.textContent = pdfFile
+            ? `${pdfFile.name}${pdfFile.size ? ` (${fmtBytes(pdfFile.size)})` : ''}`
+            : 'Each page runs as a separate image.';
+        updateRunActionBar();
+        if (activeInputTab === 'pdf') {
+            if (pdfFile) previewPdfPage(0);
+            else showPreviewEmpty('Choose a PDF document');
+        }
+    }
+    pdfInput.addEventListener('change', () => setPdfFile(pdfInput.files[0] || null));
+    const pdfDropZone = el('div', { class: 'folder-drop-zone step4-drop-compact' },
+        el('p', null, el('label', { for: 'pdfInput' }, 'PDF document', infoTip('Each page runs as a separate image.'))),
+        pdfInput,
+        pdfSummary);
+    for (const name of ['dragenter', 'dragover']) {
+        pdfDropZone.addEventListener(name, (ev) => { ev.preventDefault(); pdfDropZone.classList.add('drag-over'); });
+    }
+    pdfDropZone.addEventListener('dragleave', () => pdfDropZone.classList.remove('drag-over'));
+    pdfDropZone.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        pdfDropZone.classList.remove('drag-over');
+        const dropped = [...(ev.dataTransfer.files || [])].find((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+        if (dropped) setPdfFile(dropped);
+    });
+    const pdfPanel = el('div', { class: 'step4-pane-body' }, pdfDropZone);
 
     // ---- batches (URL list and folder share one runner)
     function batchUi(idPrefix) {
@@ -1288,15 +1620,12 @@ export async function mount(panel) {
             el('div', { class: 'progress-stats' }, el('span', { class: 'progress-status', role: 'status' }, text, stage), el('span', { class: 'row' }, count, stop)),
             downloads);
         const results = el('div', { class: 'batch-results' });
+        const parallelWrap = el('div', { class: 'step4-parallel-group' },
+            el('div', { class: 'concurrency-selector' }, el('label', { for: slider.id }, 'Parallel:'), slider, value),
+            note);
+        const outputWrap = el('div', { class: 'step4-batch-panel' }, progress, results);
         return {
-            slider, bar, text, stage, count, downloads, stop, progress, results,
-            controls: (run) => [
-                el('div', { class: 'batch-controls' },
-                    el('div', { class: 'concurrency-selector' }, el('label', { for: slider.id }, 'Parallel:'), slider, value),
-                    run),
-                note,
-                progress, results,
-            ],
+            slider, bar, text, stage, count, downloads, stop, progress, results, parallelWrap, outputWrap,
         };
     }
 
@@ -1698,16 +2027,57 @@ export async function mount(panel) {
     const urlColumn = el('input', { type: 'text', id: 'csvUrlColumn', value: 'url' });
     const urlColumnGroup = el('div', { class: 'form-group', hidden: true }, el('label', { for: 'csvUrlColumn' }, 'CSV URL column'), urlColumn);
     const urlListPreview = el('div', { class: 'file-list' });
+    const urlRailBadge = el('span', { class: 'step4-rail-badge', hidden: true });
     let urlItems = [];
+    let urlSelectedIndex = 0;
     let urlListSeq = 0;
+
+    function selectUrlListIndex(idx, { preview = true } = {}) {
+        if (!urlItems.length) {
+            urlSelectedIndex = 0;
+            if (preview && activeInputTab === 'batchUrls') showPreviewEmpty('Select a .txt or .csv URL list');
+            return;
+        }
+        urlSelectedIndex = (idx + urlItems.length) % urlItems.length;
+        for (const row of urlListPreview.querySelectorAll('.file-list-row')) {
+            row.classList.toggle('is-selected', Number(row.dataset.index) === urlSelectedIndex);
+        }
+        if (preview && activeInputTab === 'batchUrls') {
+            const item = urlItems[urlSelectedIndex];
+            const nav = urlItems.length > 1
+                ? previewStepper(urlSelectedIndex, urlItems.length, (delta) => selectUrlListIndex(urlSelectedIndex + delta))
+                : null;
+            showRemoteUrlPreview(item.url, { label: item.fileName || item.url, nav });
+        }
+    }
+
+    function renderUrlListRows(skipped = 0) {
+        const shown = urlItems.slice(0, 50);
+        replace(urlListPreview,
+            el('div', { class: 'file-list-head' }, el('strong', null, `${urlItems.length} URL${urlItems.length === 1 ? '' : 's'} found`),
+                skipped ? ` (${skipped} line${skipped === 1 ? '' : 's'} skipped)` : ''),
+            shown.map((item, i) => el('button', {
+                type: 'button',
+                class: ['file-list-row', i === urlSelectedIndex ? 'is-selected' : ''],
+                dataset: { index: String(i) },
+                onclick: () => selectUrlListIndex(i),
+            }, item.fileName ? el('strong', null, item.fileName) : null, item.fileName ? ' — ' : '', item.url)),
+            urlItems.length > shown.length ? el('div', { class: 'file-list-more' }, `… and ${urlItems.length - shown.length} more`) : null);
+    }
 
     async function readUrlList() {
         const seq = urlListSeq += 1;
         urlItems = [];
+        urlSelectedIndex = 0;
+        urlRailBadge.hidden = true;
         clear(urlListPreview);
         const file = urlListInput.files[0];
         urlColumnGroup.hidden = !(file && file.name.toLowerCase().endsWith('.csv'));
-        if (!file) return;
+        updateRunActionBar();
+        if (!file) {
+            if (activeInputTab === 'batchUrls') showPreviewEmpty('Select a .txt or .csv URL list');
+            return;
+        }
         try {
             const text = await file.text();
             let urls;
@@ -1735,10 +2105,11 @@ export async function mount(panel) {
             }
             if (seq !== urlListSeq) return; // another list was chosen meanwhile
             urlItems = valid.map((url) => ({ name: names.get(url) || url, fileName: names.get(url) || null, source: url, url }));
-            replace(urlListPreview,
-                el('div', null, el('strong', null, `${valid.length} URL${valid.length === 1 ? '' : 's'} found`), skipped ? ` (${skipped} line${skipped === 1 ? '' : 's'} skipped)` : ''),
-                urlItems.slice(0, 5).map((item) => el('div', null, item.fileName ? el('strong', null, item.fileName) : null, item.fileName ? ' — ' : '', item.url)),
-                valid.length > 5 ? el('div', null, `… and ${valid.length - 5} more`) : null);
+            urlRailBadge.textContent = String(urlItems.length);
+            urlRailBadge.hidden = !urlItems.length;
+            renderUrlListRows(skipped);
+            updateRunActionBar();
+            selectUrlListIndex(0);
         } catch (err) {
             if (seq !== urlListSeq) return;
             inlineError(urlListPreview, err, { title: 'The list could not be read', compact: true });
@@ -1746,32 +2117,55 @@ export async function mount(panel) {
     }
     urlListInput.addEventListener('change', readUrlList);
     urlColumn.addEventListener('change', readUrlList);
-    const batchUrlPanel = el('div', null,
+    const batchUrlPanel = el('div', { class: 'step4-pane-body' },
         el('div', { class: 'form-group' }, el('label', { for: 'batchUrlFileInput' }, 'URL file (.txt or .csv)', infoTip('One URL per line (.txt), or a column of URLs (.csv).')),
             urlListInput, urlListPreview),
-        urlColumnGroup,
-        urlBatch.controls(runButton('Run', () => {
-            if (!urlItems.length) {
-                toast('Select a URL file first.', 'warning');
-                return;
-            }
-            runBatch(urlItems, urlBatch, 'urls');
-        })));
+        urlColumnGroup);
 
     // Batch folder
     const folderBatch = batchUi('batchFolder');
     const folderInput = el('input', { type: 'file', id: 'imageFolderInput', multiple: true, webkitdirectory: true, 'aria-label': 'Choose a folder of images' });
     const folderList = el('div', { class: 'file-list' });
+    const folderRailBadge = el('span', { class: 'step4-rail-badge', hidden: true });
     let folderFiles = [];
+    let folderSelectedIndex = 0;
+
+    function selectFolderIndex(idx, { preview = true } = {}) {
+        if (!folderFiles.length) {
+            folderSelectedIndex = 0;
+            if (preview && activeInputTab === 'batchFolder') showPreviewEmpty('Drop a folder or choose images');
+            return;
+        }
+        folderSelectedIndex = (idx + folderFiles.length) % folderFiles.length;
+        for (const row of folderList.querySelectorAll('.file-list-row')) {
+            row.classList.toggle('is-selected', Number(row.dataset.index) === folderSelectedIndex);
+        }
+        if (preview && activeInputTab === 'batchFolder') {
+            const nav = folderFiles.length > 1
+                ? previewStepper(folderSelectedIndex, folderFiles.length, (delta) => selectFolderIndex(folderSelectedIndex + delta))
+                : null;
+            showLocalFilePreview(folderFiles[folderSelectedIndex], { nav });
+        }
+    }
 
     function setFolderFiles(files) {
         folderFiles = files.filter((f) => (f.type || '').startsWith('image/') || IMAGE_NAME_RE.test(f.name))
             .sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+        folderSelectedIndex = 0;
+        folderRailBadge.textContent = String(folderFiles.length);
+        folderRailBadge.hidden = !folderFiles.length;
+        const shown = folderFiles.slice(0, 50);
         replace(folderList,
-            el('div', null, el('strong', null, `${folderFiles.length} image${folderFiles.length === 1 ? '' : 's'} selected`)),
-            folderFiles.slice(0, 8).map((f) => el('div', null, f.name)),
-            folderFiles.length > 8 ? el('div', null, `… and ${folderFiles.length - 8} more`) : null);
-        showPreview(folderFiles[0] || null);
+            el('div', { class: 'file-list-head' }, el('strong', null, `${folderFiles.length} image${folderFiles.length === 1 ? '' : 's'} selected`)),
+            shown.map((f, i) => el('button', {
+                type: 'button',
+                class: ['file-list-row', i === 0 ? 'is-selected' : ''],
+                dataset: { index: String(i) },
+                onclick: () => selectFolderIndex(i),
+            }, f.name)),
+            folderFiles.length > shown.length ? el('div', { class: 'file-list-more' }, `… and ${folderFiles.length - shown.length} more`) : null);
+        updateRunActionBar();
+        selectFolderIndex(0);
     }
 
     function readEntry(entryNode) {
@@ -1813,32 +2207,172 @@ export async function mount(panel) {
         const files = entries.length ? (await Promise.all(entries.map(readEntry))).flat() : [...ev.dataTransfer.files];
         setFolderFiles(files);
     });
-    const batchFolderPanel = el('div', null, dropZone,
-        folderBatch.controls(runButton('Run', () => {
+    const batchFolderPanel = el('div', { class: 'step4-pane-body' }, dropZone);
+
+    // ---- 3-Pane Studio rail + panels + shared action bar
+    const RAIL_GROUPS = [
+        {
+            heading: 'Single',
+            tabs: [
+                { id: 'url', label: 'Image URL', panel: urlPanel },
+                { id: 'file', label: 'Local Image', panel: filePanel },
+                { id: 'pdf', label: 'PDF Pages', panel: pdfPanel, badge: pdfRailBadge },
+            ],
+        },
+        {
+            heading: 'Batch',
+            tabs: [
+                { id: 'batchFolder', label: 'Folder', panel: batchFolderPanel, badge: folderRailBadge },
+                { id: 'batchUrls', label: 'URL List', panel: batchUrlPanel, badge: urlRailBadge },
+            ],
+        },
+    ];
+    const ALL_INPUT_TABS = RAIL_GROUPS.flatMap((g) => g.tabs);
+    let activeInputTab = prefs.get('inputTab', 'url');
+    if (!ALL_INPUT_TABS.some((t) => t.id === activeInputTab)) activeInputTab = 'url';
+
+    const step4RunBtn = runButton('Run', () => {
+        if (activeInputTab === 'url') {
+            triggerUrlRun();
+        } else if (activeInputTab === 'file') {
+            const file = singleImageFile || fileInput.files[0];
+            if (!file) {
+                toast('Select an image first.', 'warning');
+                return;
+            }
+            runSingle({ file }, file.name, NO_TIMEOUT);
+        } else if (activeInputTab === 'pdf') {
+            const file = pdfFile || pdfInput.files[0];
+            if (!file) {
+                toast('Select a PDF first.', 'warning');
+                return;
+            }
+            runSingle({ file }, file.name, NO_TIMEOUT);
+        } else if (activeInputTab === 'batchUrls') {
+            if (!urlItems.length) {
+                toast('Select a URL file first.', 'warning');
+                return;
+            }
+            runBatch(urlItems, urlBatch, 'urls');
+        } else if (activeInputTab === 'batchFolder') {
             if (!folderFiles.length) {
                 toast('Select a folder first.', 'warning');
                 return;
             }
             runBatch(folderFiles.map((file) => ({ name: file.name, fileName: file.name, source: file.webkitRelativePath || file.name, file })), folderBatch, 'folder');
-        })));
-
-    const inputTabs = tabStrip({
-        label: 'Image source',
-        initial: prefs.get('inputTab', 'url'),
-        onChange: (id) => prefs.set('inputTab', id),
-        tabs: [
-            { id: 'url', label: 'URL', panel: urlPanel },
-            { id: 'file', label: 'Image', panel: filePanel },
-            { id: 'batchUrls', label: 'URL list', panel: batchUrlPanel },
-            { id: 'batchFolder', label: 'Folder', panel: batchFolderPanel },
-            { id: 'pdf', label: 'PDF', panel: pdfPanel },
-        ],
+        }
     });
+    step4RunBtn.id = 'step4RunBtn';
+
+    function updateRunActionBar() {
+        const isFolder = activeInputTab === 'batchFolder';
+        const isUrls = activeInputTab === 'batchUrls';
+        folderBatch.parallelWrap.hidden = !isFolder;
+        urlBatch.parallelWrap.hidden = !isUrls;
+        folderBatch.outputWrap.hidden = !isFolder;
+        urlBatch.outputWrap.hidden = !isUrls;
+        if (isFolder && folderFiles.length) step4RunBtn.textContent = `Run ${folderFiles.length} image${folderFiles.length === 1 ? '' : 's'}`;
+        else if (isUrls && urlItems.length) step4RunBtn.textContent = `Run ${urlItems.length} URL${urlItems.length === 1 ? '' : 's'}`;
+        else if (activeInputTab === 'pdf' && pdfPageCount > 1) step4RunBtn.textContent = `Run ${pdfPageCount} pages`;
+        else step4RunBtn.textContent = 'Run';
+    }
+
+    function syncPreviewForActiveTab() {
+        if (activeInputTab === 'url') {
+            const val = urlInput.value.trim();
+            if (isHttpUrl(val)) showRemoteUrlPreview(val);
+            else showPreviewEmpty('Paste an image URL to preview');
+        } else if (activeInputTab === 'file') {
+            const f = singleImageFile || fileInput.files[0] || null;
+            if (f) showLocalFilePreview(f);
+            else showPreviewEmpty('Choose or drop an image');
+        } else if (activeInputTab === 'pdf') {
+            const f = pdfFile || pdfInput.files[0] || null;
+            if (f) previewPdfPage(pdfPageIndex);
+            else showPreviewEmpty('Choose a PDF document');
+        } else if (activeInputTab === 'batchFolder') {
+            selectFolderIndex(folderSelectedIndex, { preview: true });
+        } else if (activeInputTab === 'batchUrls') {
+            selectUrlListIndex(urlSelectedIndex, { preview: true });
+        }
+    }
+
+    const railButtons = new Map();
+    const tabPanels = new Map();
+    const rail = el('div', { class: 'tabs step4-rail', role: 'tablist', 'aria-label': 'Image source', 'aria-orientation': 'vertical' });
+    const centerHost = el('div', { class: 'step4-center' });
+
+    function activateInputTab(id, { focus = false } = {}) {
+        if (!railButtons.has(id)) return;
+        activeInputTab = id;
+        prefs.set('inputTab', id);
+        for (const [tid, btn] of railButtons) {
+            const on = tid === id;
+            btn.classList.toggle('active', on);
+            btn.setAttribute('aria-selected', String(on));
+            btn.tabIndex = on ? 0 : -1;
+            const tp = tabPanels.get(tid);
+            if (tp) tp.hidden = !on;
+        }
+        if (focus) railButtons.get(id).focus();
+        updateRunActionBar();
+        syncPreviewForActiveTab();
+    }
+
+    for (const group of RAIL_GROUPS) {
+        rail.appendChild(el('div', { class: 'step4-rail-label' }, group.heading));
+        for (const t of group.tabs) {
+            const btnId = `step4-tab-${t.id}`;
+            const panelId = `step4-panel-${t.id}`;
+            const btn = el('button', {
+                type: 'button',
+                role: 'tab',
+                id: btnId,
+                class: 'step4-rail-btn',
+                'aria-controls': panelId,
+                'aria-selected': 'false',
+                dataset: { tab: t.id },
+                onclick: () => activateInputTab(t.id),
+            }, el('span', null, t.label), t.badge || null);
+            btn.addEventListener('keydown', (ev) => {
+                const keys = ALL_INPUT_TABS.map((x) => x.id);
+                const i = keys.indexOf(t.id);
+                if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') { ev.preventDefault(); activateInputTab(keys[(i + 1) % keys.length], { focus: true }); }
+                else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') { ev.preventDefault(); activateInputTab(keys[(i - 1 + keys.length) % keys.length], { focus: true }); }
+                else if (ev.key === 'Home') { ev.preventDefault(); activateInputTab(keys[0], { focus: true }); }
+                else if (ev.key === 'End') { ev.preventDefault(); activateInputTab(keys[keys.length - 1], { focus: true }); }
+            });
+            const tp = el('div', { role: 'tabpanel', id: panelId, 'aria-labelledby': btnId, class: 'tab-content step4-tabpanel', hidden: true }, t.panel);
+            railButtons.set(t.id, btn);
+            tabPanels.set(t.id, tp);
+            rail.appendChild(btn);
+            centerHost.appendChild(tp);
+        }
+    }
+
+    const step4ActionBar = el('div', { class: 'step4-actionbar' },
+        el('div', { class: 'step4-actionbar-save' },
+            el('span', { class: 'step4-save-label' }, 'Save to:'),
+            outputDirShort,
+            outputDrawerBtn,
+            outputOpenBarHost),
+        el('div', { class: 'step4-actionbar-run' },
+            folderBatch.parallelWrap,
+            urlBatch.parallelWrap,
+            step4RunBtn));
+
+    const step4BatchArea = el('div', { class: 'step4-batch-area' },
+        folderBatch.outputWrap,
+        urlBatch.outputWrap);
+
     const step4 = step(4, 'Input',
+        el('div', { class: 'step4-studio' }, rail, centerHost, previewPane),
+        step4ActionBar,
         outputBar,
-        el('div', { class: 'step4-split' },
-            el('div', { class: 'step4-left' }, inputTabs.list, inputTabs.panels),
-            el('div', { class: 'step4-right' }, el('h4', null, 'Preview'), previewArea)));
+        outputSaved,
+        step4BatchArea);
+
+    activateInputTab(activeInputTab);
 
     // ------------------------------------------------------------ assemble
     replace(panel, step1.node, step2.node, step3.node, step4.node, step5.node);
