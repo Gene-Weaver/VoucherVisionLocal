@@ -2,7 +2,7 @@
 
 Major changes for each VoucherVisionLocal release.
 
-## [Unreleased]
+## [0.3.1019] - 2026-12-11
 
 - **Redesigned Step 4 (Input)**: Switched to a 3-pane layout with a left source rail (`Single` and `Batch`), clickable file/URL lists, a collapsible `Save to` drawer in the bottom action bar, and a uniform right-hand Specimen Preview across all 5 input types (with backend proxy preview for remote URLs, PDF page stepping, and TIFF/HEIC support).
 
