@@ -2,6 +2,10 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1021] - 2026-12-14
+
+- **Hints stay on top**: Hover hints are no longer hidden behind the tab bar, table headers or neighboring cards, and they stay inside the window.
+
 ## [0.3.1020] - 2026-12-14
 
 - **Full-precision Qwen3-VL 32B**: Added two 66.7 GB builds to the Models tab: **Qwen3-VL 32B (F16)** and the reasoning edition **Qwen3-VL Thinking 32B (F16)**, which always thinks before it answers.

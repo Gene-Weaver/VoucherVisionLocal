@@ -6,6 +6,9 @@ import { emit, getAppInfo, loadSettings, on, setAppInfo } from './state.js';
 import { allJobs, isActive, mountIndicator, refreshJobs } from './jobs.js';
 import { mountMonitor } from './monitor.js';
 import { installUpdate, onUpdate, startUpdates } from './updates.js';
+import { initTips } from './tips.js';
+
+initTips();
 
 const TABS = [
     { id: 'vvl', label: 'VVL', title: 'Process images', module: './tabs/vvl.js' },

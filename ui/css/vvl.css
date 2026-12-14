@@ -1712,3 +1712,22 @@ button.viewer-stats-btn[hidden] { display: none; }
     background-color: var(--surface-sunken); background-repeat: no-repeat;
 }
 .viewer-spotlight[hidden] { display: none; }
+
+/* ---- Hints (data-tip) --------------------------------------------------
+   ui/js/tips.js draws every hint in one bubble attached to <body>, so no card,
+   scrolling list or sticky bar can cover or cut it. With that script running
+   (html.js-tips) the bubbles drawn inside the elements above are turned off;
+   they remain only as the fallback when the script has not loaded. */
+html.js-tips [data-tip]:hover::after,
+html.js-tips [data-tip]:focus-visible::after,
+html.js-tips [data-tip]:focus-within::after { content: none !important; }
+.tip-pop {
+    position: fixed; z-index: 10000; left: 0; top: 0;
+    width: max-content; max-width: min(300px, calc(100vw - 16px)); padding: 6px 9px; border-radius: 6px;
+    background: var(--tip-bg); color: var(--tip-text); box-shadow: var(--shadow-soft);
+    font-size: 0.76rem; font-weight: 400; line-height: 1.45; text-align: left; white-space: normal;
+    overflow-wrap: anywhere; pointer-events: none; opacity: 0;
+}
+.tip-pop.is-shown { opacity: 1; transition: opacity 0.12s; }
+@media (prefers-reduced-motion: reduce) { .tip-pop.is-shown { transition: none; } }
+
