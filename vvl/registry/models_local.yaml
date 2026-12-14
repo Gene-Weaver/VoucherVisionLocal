@@ -210,7 +210,164 @@ families:
             size_bytes: 772360224
             sha256: c01734a97adc350c1eebb957ed433afee4e376ebd0949163f659c76d8dcf20ca
 
+      # Full precision (16-bit floats, no quantization), with the F16 vision
+      # projector. 66.7 GB in three files; sizes and sha256 read from the
+      # Hugging Face API (metadata only) on 2026-12-14.
+      - id: qwen3-vl-32b-f16
+        label: Qwen3-VL 32B (F16)
+        params: 32B
+        quant: F16
+        tier: large
+        hf_repo: Qwen/Qwen3-VL-32B-Instruct-GGUF
+        hf_revision: e3e1fe0c76de7ee58ea65db420c643adfe2e457c
+        context_default: 8192
+        inference: {kv_bytes_per_token: 262144}
+        files:
+          - role: model
+            path: Qwen3VL-32B-Instruct-F16-split-00001-of-00002.gguf
+            size_bytes: 49871765120
+            sha256: ceeb368043020e21061cc2da909946a7dfa863c4f8576b7a79e315abb36b9dc9
+          - role: model
+            path: Qwen3VL-32B-Instruct-F16-split-00002-of-00002.gguf
+            size_bytes: 15659811424
+            sha256: 794a32ad8e73f04c8d952f62511ab3617448f02a165779c952b9a13f4b18fe6c
+          - role: mmproj
+            path: mmproj-Qwen3VL-32B-Instruct-F16.gguf
+            size_bytes: 1196795040
+            sha256: 8617824839df91f84b4840ad5084dcf50a1403a435a1f4cfc4d8c84ce6cac2fc
+
   # ---- Families tested by Will; exact builds are added later. ----
+  # The reasoning edition of Qwen3-VL: a separate checkpoint whose chat template
+  # always opens a <think> block, so it cannot be told not to reason. Added
+  # 2026-12-14 from the Hugging Face API (metadata only); not yet run in VVL.
+  - id: qwen3-vl-thinking
+    label: Qwen3-VL Thinking
+    brand_color: '#615CED'
+    developer: Alibaba Qwen
+    license: apache-2.0
+    status: verified
+    roles: [ocr, parse]
+    summary: >-
+      Qwen3-VL's reasoning edition. It thinks before every answer, which is
+      slower than Qwen3-VL and uses more output tokens.
+    homepage: https://huggingface.co/Qwen
+    # Same engine settings as Qwen3-VL (same architecture). Output length and
+    # sampling come from model_settings.json (always the reasoning-on limits).
+    inference:
+      context_size: 8192
+      image_min_tokens: 1024
+      image_max_tokens: 4096
+      ocr:
+        max_tokens: 3072
+        image_first: true
+      parse:
+        max_tokens: 2048
+    builds:
+      # Full precision (16-bit floats, no quantization), with the F16 vision
+      # projector. 66.7 GB in three files.
+      - id: qwen3-vl-thinking-32b-f16
+        label: Qwen3-VL Thinking 32B (F16)
+        params: 32B
+        quant: F16
+        tier: large
+        hf_repo: Qwen/Qwen3-VL-32B-Thinking-GGUF
+        hf_revision: a612b3102374e69a892162730ad904b69961f806
+        context_default: 8192
+        inference: {kv_bytes_per_token: 262144}
+        files:
+          - role: model
+            path: Qwen3VL-32B-Thinking-F16-split-00001-of-00002.gguf
+            size_bytes: 49871765024
+            sha256: d16eefb4eb55bdcb7bbae6cda4f2c032e823620fd784eae5deaa2aa302654915
+          - role: model
+            path: Qwen3VL-32B-Thinking-F16-split-00002-of-00002.gguf
+            size_bytes: 15659811424
+            sha256: 39de9f62842c309990cb0423ecbd04ffa9518bff759f600db56858fabce31f93
+          - role: mmproj
+            path: mmproj-Qwen3VL-32B-Thinking-F16.gguf
+            size_bytes: 1196795040
+            sha256: d1bf5309a07fc5e0036f7267321bd8bdb75cbf4afda7b43add2a73a91320b665
+
+  # Qwen4 (released 2026-12-08). Qwen publishes it as safetensors only
+  # (Qwen/Qwen4-35B-A3B, and an 8-bit Qwen/Qwen4-35B-A3B-FP8 for vLLM), which
+  # llama.cpp cannot load, so these are Unsloth's GGUF conversions: BF16 is the
+  # full-precision model and Q8 is the GGUF counterpart of FP8. Added 2026-12-14
+  # from the Hugging Face API (metadata only); not yet run in VVL. The GGUF
+  # architecture is `qwen4exp`, which the pinned llama.cpp (b12359) lists.
+  - id: qwen4
+    label: Qwen4
+    brand_color: '#615CED'
+    developer: Alibaba Qwen
+    license: apache-2.0
+    status: verified
+    roles: [ocr, parse]
+    summary: >-
+      Qwen's newest generation, with vision built in. A mixture-of-experts model
+      with about 3B active parameters per token; it reasons by default.
+    homepage: https://huggingface.co/unsloth
+    inference:
+      context_size: 8192
+      image_min_tokens: 1024
+      image_max_tokens: 4096
+      ocr:
+        max_tokens: 3072
+        image_first: true
+      parse:
+        max_tokens: 2048
+    builds:
+      # 40 layers, every 4th with full attention: 10 x 2 KV heads x 256 x 2 x 2.
+      - id: qwen4-35b-a3b-q8
+        label: Qwen4 35B-A3B (Q8)
+        params: 35B (3B active)
+        quant: Q8_0
+        tier: large
+        hf_repo: unsloth/Qwen4-35B-A3B-GGUF
+        hf_revision: 3260a77d6f04ad2a5b227b1915b6a1d148140fad
+        context_default: 8192
+        inference: {kv_bytes_per_token: 20480}
+        files:
+          - role: model
+            path: Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf
+            size_bytes: 38232743776
+            sha256: 6c05843b3969dfe5cddd363859390cbd3c945442feee71928c03a15ac539ba04
+          - role: model
+            path: Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf
+            size_bytes: 21760487616
+            sha256: 537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e
+          - role: mmproj
+            path: mmproj-F16.gguf
+            size_bytes: 899283200
+            sha256: 3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6
+
+      # Full precision. 113.7 GB in four files (the model carries a 20B n-gram
+      # embedding table besides its 35B parameters).
+      - id: qwen4-35b-a3b-bf16
+        label: Qwen4 35B-A3B (BF16)
+        params: 35B (3B active)
+        quant: BF16
+        tier: large
+        hf_repo: unsloth/Qwen4-35B-A3B-GGUF
+        hf_revision: 3260a77d6f04ad2a5b227b1915b6a1d148140fad
+        context_default: 8192
+        inference: {kv_bytes_per_token: 20480}
+        files:
+          - role: model
+            path: BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf
+            size_bytes: 36113704416
+            sha256: 395c2816afa6350a6ad980d892c562912962d59c3057bde68c186536ead23bf1
+          - role: model
+            path: BF16/Qwen4-35B-A3B-BF16-00002-of-00003.gguf
+            size_bytes: 35736365888
+            sha256: abb6e4ca93dbed61788cddb2d27e2c9d1f8b75997a86637c54a234b05d79bbb4
+          - role: model
+            path: BF16/Qwen4-35B-A3B-BF16-00003-of-00003.gguf
+            size_bytes: 40960917696
+            sha256: 44bd68cdb9d018921156a0f8616163ca89876c37f61152f8ecb88f6496d11dc9
+          - role: mmproj
+            path: mmproj-BF16.gguf
+            size_bytes: 902822144
+            sha256: db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e
+
   - id: qwen3-6
     label: Qwen3.6
     brand_color: '#615CED'

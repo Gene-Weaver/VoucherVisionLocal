@@ -136,7 +136,12 @@ def _content_text(message: dict) -> str:
         content = "".join(parts)
     if not isinstance(content, str):
         content = ""
-    return _THINK_RE.sub("", content).strip()
+    content = _THINK_RE.sub("", content)
+    # A model whose template opens the <think> block itself (Qwen3-VL Thinking) can
+    # return "reasoning...</think>answer" with no opening tag: keep only the answer.
+    if "</think>" in content:
+        content = content.rsplit("</think>", 1)[1]
+    return content.strip()
 
 
 def parse_json_reply(text: str) -> dict | None:

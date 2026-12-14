@@ -99,6 +99,7 @@ def test_parse_without_structured_output(fake_server):
     ('```json\n{"genus": "Jouvea"}\n```', {"genus": "Jouvea"}),
     ('Here you go: {"genus": "Jouvea"} done', {"genus": "Jouvea"}),
     ('<think>hmm</think>{"genus": "Jouvea"}', {"genus": "Jouvea"}),
+    ('the label says {"genus": "Poa"}?\n</think>\n{"genus": "Jouvea"}', {"genus": "Jouvea"}),   # no opening tag
     ("Sorry, no JSON.", None),
     ('{"genus": "Jouv', None),
     ("[1, 2]", None),

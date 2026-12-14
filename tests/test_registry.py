@@ -38,7 +38,7 @@ def test_shipped_local_models_load():
     assert family_ids[0] == "qwen3-vl"
     qwen = local.families[0]
     assert qwen.status == "verified"
-    assert len(qwen.builds) == 7
+    assert len(qwen.builds) == 8
     family, build = local.find_build("qwen3-vl-8b-q8")
     assert family.id == "qwen3-vl"
     assert build.default_for_test is True

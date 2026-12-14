@@ -32,22 +32,22 @@ def qwen_builds():
 
 
 BUILD_ORDER = ["qwen3-vl-2b-q8", "qwen3-vl-4b-q8", "qwen3-vl-8b-q4", "qwen3-vl-8b-q8",
-               "qwen3-vl-30b-a3b-q4", "qwen3-vl-32b-q4", "qwen3-vl-32b-q8"]
+               "qwen3-vl-30b-a3b-q4", "qwen3-vl-32b-q4", "qwen3-vl-32b-q8", "qwen3-vl-32b-f16"]
 
 G, S, C, T = "fits_gpu", "fits_split", "cpu_only", "too_large"
 
 # machine: (backend, tier, warning codes, verdicts in BUILD_ORDER)
 EXPECTED = {
-    "linux_workstation_2x_rtx6000ada": ("cuda", "workstation", set(), [G, G, G, G, G, G, G]),
-    "windows_laptop_rtx4060_8gb": ("cuda", "mid", {"MODELS_DIR_MISSING"}, [G, G, G, S, T, T, T]),
-    "macbook_air_m2_16gb": ("metal", "mid", {"MODELS_DIR_MISSING"}, [G, G, G, S, T, T, T]),
+    "linux_workstation_2x_rtx6000ada": ("cuda", "workstation", set(), [G, G, G, G, G, G, G, S]),
+    "windows_laptop_rtx4060_8gb": ("cuda", "mid", {"MODELS_DIR_MISSING"}, [G, G, G, S, T, T, T, T]),
+    "macbook_air_m2_16gb": ("metal", "mid", {"MODELS_DIR_MISSING"}, [G, G, G, S, T, T, T, T]),
     "macbook_pro_m3_max_64gb_rosetta_dropbox": (
-        "metal", "workstation", {"RUNNING_UNDER_ROSETTA", "MODELS_DIR_SYNCED"}, [G, G, G, G, G, G, G]),
+        "metal", "workstation", {"RUNNING_UNDER_ROSETTA", "MODELS_DIR_SYNCED"}, [G, G, G, G, G, G, G, T]),
     "office_pc_cpu_only_8gb_no_avx2": (
-        "cpu", "cpu_only", {"CPU_NO_AVX2", "MODELS_DIR_MISSING", "MODELS_DIR_SYNCED"}, [C, T, T, T, T, T, T]),
-    "linux_amd_rx7900xtx": ("vulkan", "high", {"MODELS_DIR_MISSING"}, [G, G, G, G, G, G, S]),
-    "wsl2_ubuntu_rtx3090": ("cuda", "high", {"MODELS_DIR_WSL_WINDOWS_DRIVE"}, [G, G, G, G, G, G, S]),
-    "intel_mac_2019_radeon_pro": ("cpu", "cpu_only", {"MODELS_DIR_MISSING"}, [C, C, C, C, C, C, T]),
+        "cpu", "cpu_only", {"CPU_NO_AVX2", "MODELS_DIR_MISSING", "MODELS_DIR_SYNCED"}, [C, T, T, T, T, T, T, T]),
+    "linux_amd_rx7900xtx": ("vulkan", "high", {"MODELS_DIR_MISSING"}, [G, G, G, G, G, G, S, S]),
+    "wsl2_ubuntu_rtx3090": ("cuda", "high", {"MODELS_DIR_WSL_WINDOWS_DRIVE"}, [G, G, G, G, G, G, S, T]),
+    "intel_mac_2019_radeon_pro": ("cpu", "cpu_only", {"MODELS_DIR_MISSING"}, [C, C, C, C, C, C, T, T]),
 }
 
 

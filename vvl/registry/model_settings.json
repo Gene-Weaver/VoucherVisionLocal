@@ -132,6 +132,99 @@
     "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct"
    ]
   },
+  "qwen3-vl-thinking": {
+   "label": "Qwen3-VL Thinking",
+   "applies_to": "All Qwen3-VL *-Thinking builds",
+   "architecture": "qwen3vl",
+   "reasoning": {
+    "supported": true,
+    "model_default": "on",
+    "can_turn_off": false,
+    "literal": {
+     "off": {},
+     "on": {}
+    },
+    "_note": "The chat template ends every prompt with '<think>' and has no switch, so the model always reasons; off and on send the same request and both get the reasoning-on output token limits. Read from Qwen/Qwen3-VL-32B-Thinking chat_template.json on 2026-12-14; not yet run in VVL."
+   },
+   "image_detail": {
+    "supported": true
+   },
+   "sampling_defaults": {
+    "source": "Qwen/Qwen3-VL-32B-Thinking README (Generation Hyperparameters, VL)",
+    "values": {
+     "temperature": 1.0,
+     "top_p": 0.95,
+     "top_k": 20,
+     "repetition_penalty": 1.0,
+     "presence_penalty": 0.0
+    }
+   },
+   "card_output_length": "40,960 tokens recommended for vision tasks (README out_seq_length)",
+   "sources": [
+    "https://huggingface.co/Qwen/Qwen3-VL-32B-Thinking"
+   ]
+  },
+  "qwen4": {
+   "label": "Qwen4",
+   "applies_to": "Qwen4 35B-A3B",
+   "architecture": "qwen4exp",
+   "reasoning": {
+    "supported": true,
+    "model_default": "on",
+    "levels": [
+     "low",
+     "high",
+     "xhigh"
+    ],
+    "default_level": "high",
+    "literal": {
+     "off": {
+      "request": {
+       "chat_template_kwargs": {
+        "enable_thinking": false
+       }
+      }
+     },
+     "on": {
+      "request": {
+       "chat_template_kwargs": {
+        "reasoning_effort": "{strength}"
+       }
+      }
+     }
+    },
+    "_note": "Thinks by default at reasoning_effort=high; levels low, high, xhigh from the model card, and enable_thinking=false is its 'off'. The GGUF chat template reads both names. The card says the model may skip thinking on a simple task at any level. preserve_thinking is multi-turn only and not used. Read from the model card and the GGUF header on 2026-12-14; not yet run in VVL."
+   },
+   "image_detail": {
+    "supported": true
+   },
+   "sampling_defaults": {
+    "source": "unsloth/Qwen4-35B-A3B-GGUF README (copy of the Qwen/Qwen4-35B-A3B card, recommended sampling)",
+    "values_by_reasoning": {
+     "on": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "presence_penalty": 0.0,
+      "repetition_penalty": 1.0
+     },
+     "off": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
+      "presence_penalty": 1.5,
+      "repetition_penalty": 1.0
+     }
+    }
+   },
+   "card_output_length": "not stated",
+   "sources": [
+    "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+    "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF"
+   ]
+  },
   "qwen3-6": {
    "label": "Qwen3.6",
    "applies_to": "Qwen3.6 27B and 35B-A3B",

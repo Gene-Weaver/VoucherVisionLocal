@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1020] - 2026-12-14
+
+- **Full-precision Qwen3-VL 32B**: Added two 66.7 GB builds to the Models tab: **Qwen3-VL 32B (F16)** and the reasoning edition **Qwen3-VL Thinking 32B (F16)**, which always thinks before it answers.
+- **Qwen4**: Added **Qwen4 35B-A3B** in two builds: **Q8** (60.9 GB) and full-precision **BF16** (113.7 GB).
+
 ## [0.3.1019] - 2026-12-11
 
 - **Redesigned Step 4 (Input)**: Switched to a 3-pane layout with a left source rail (`Single` and `Batch`), clickable file/URL lists, a collapsible `Save to` drawer in the bottom action bar, and a uniform right-hand Specimen Preview across all 5 input types (with backend proxy preview for remote URLs, PDF page stepping, and TIFF/HEIC support).
