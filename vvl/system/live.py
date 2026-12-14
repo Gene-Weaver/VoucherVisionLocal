@@ -30,7 +30,7 @@ import time
 from datetime import datetime, timezone
 
 from . import _proc
-from ._util import MiB, system_name, to_float, to_int
+from ._util import MiB, norm_pci_bus_id, system_name, to_float, to_int
 from .probes import gpu_nvidia
 
 MIN_INTERVAL_S = 1.5
@@ -39,8 +39,9 @@ NVIDIA_RETRY_S = 15.0           # after a failed or timed-out call
 NVIDIA_MISSING_RETRY_S = 120.0  # when nvidia-smi is not installed
 BUSY_WAIT_S = 1.0               # how long a second caller waits for a sample in progress
 
+# The name stays last: it is the only field that may itself contain a comma.
 GPU_FIELDS = ["index", "uuid", "utilization.gpu", "memory.total", "memory.used", "memory.free",
-              "temperature.gpu", "name"]
+              "temperature.gpu", "pci.bus_id", "name"]
 APP_FIELDS = ["pid", "used_memory", "gpu_uuid"]
 
 
@@ -70,6 +71,7 @@ def parse_nvidia_gpus(text) -> list[dict]:
         out.append({
             "nvidia_index": index,
             "uuid": row.get("uuid"),
+            "pci_bus_id": norm_pci_bus_id(row.get("pci.bus_id")),
             "name": row.get("name"),
             "util_percent": _percent(row.get("utilization.gpu")),
             "vram_total_bytes": _mib(row.get("memory.total")),
@@ -337,6 +339,7 @@ def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_
     report_gpus = [g for g in (report or {}).get("gpus") or [] if isinstance(g, dict)]
     by_uuid = {r["uuid"]: r for r in rows if r.get("uuid")}
     by_nv_index = {r["nvidia_index"]: r for r in rows}
+    by_pci = {r["pci_bus_id"]: r for r in rows if r.get("pci_bus_id")}
 
     if not report_gpus:
         # No system report yet: the vendor tool's own list, in its order.
@@ -359,6 +362,12 @@ def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_
         row_free = None
         if entry["vendor"] == "nvidia":
             row = by_uuid.get(details.get("uuid")) or by_nv_index.get(details.get("nvidia_index"))
+            if row is None:
+                # A report built while nvidia-smi was not answering lists the card
+                # from the PCI bus only: no uuid, no index, no memory size.
+                row = by_pci.get(norm_pci_bus_id(details.get("pci_bus_id")))
+                if row is not None and row.get("name"):
+                    entry["name"] = row["name"]
         if row is not None:
             entry["util_percent"] = row["util_percent"]
             entry["temperature_c"] = row["temperature_c"]
@@ -399,3 +408,17 @@ def build_gpus(report: dict | None, sample: dict, *, engine_pids=(), engine_gpu_
         entry["engine_bytes"] = engine_bytes
         out.append(entry)
     return out
+
+
+def report_lacks_nvidia_details(report: dict | None, sample: dict) -> bool:
+    """True when nvidia-smi answers now but the system report lists an NVIDIA card without its details.
+
+    That report was built while nvidia-smi was not answering (for example while a
+    large model was loading), so it has no memory sizes and no usable cards.
+    """
+    if not ((sample or {}).get("nvidia") or {}).get("gpus"):
+        return False
+    for g in (report or {}).get("gpus") or []:
+        if isinstance(g, dict) and g.get("vendor") == "nvidia" and not (g.get("details") or {}).get("uuid"):
+            return True
+    return False

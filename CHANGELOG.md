@@ -2,6 +2,10 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1022] - 2026-12-14
+
+- **GPU meters recover**: The GPU meters in the header no longer stay blank for the rest of a session when the NVIDIA tool fails to answer during a hardware check, for example while a large model loads. The app now matches each card by its PCI address and checks the hardware again on its own.
+
 ## [0.3.1021] - 2026-12-14
 
 - **Hints stay on top**: Hover hints are no longer hidden behind the tab bar, table headers or neighboring cards, and they stay inside the window.

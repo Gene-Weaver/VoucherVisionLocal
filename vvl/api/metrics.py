@@ -24,6 +24,7 @@ bp = Blueprint("vvl_metrics", __name__)
 
 REPORT_MAX_AGE_S = 30.0
 REPORT_FIRST_WAIT_S = 0.3
+REPORT_REPAIR_EVERY_S = 20.0  # how often an incomplete report may be rebuilt
 
 
 class ReportHolder:
@@ -38,10 +39,11 @@ class ReportHolder:
         self._value: dict | None = None
         self._at = 0.0
         self._thread: threading.Thread | None = None
+        self._repair_at = 0.0
 
-    def _fetch(self, rt) -> None:
+    def _fetch(self, rt, refresh: bool = False) -> None:
         try:
-            value = rt.system_report(False)
+            value = rt.system_report(refresh)
         except Exception:  # noqa: BLE001
             value = None
         with self._lock:
@@ -49,13 +51,19 @@ class ReportHolder:
                 self._value, self._at = value, time.monotonic()
             self._thread = None
 
-    def get(self, rt) -> dict | None:
+    def get(self, rt, repair: bool = False) -> dict | None:
+        """The report. ``repair=True`` asks for a full hardware re-check (rate limited, off the request thread)."""
         with self._lock:
-            stale = self._value is None or time.monotonic() - self._at > REPORT_MAX_AGE_S
+            now = time.monotonic()
+            repair = repair and now >= self._repair_at
+            stale = self._value is None or now - self._at > REPORT_MAX_AGE_S
             thread = self._thread
-            if stale and thread is None:
-                thread = self._thread = threading.Thread(target=self._fetch, args=(rt,), name="vvl-metrics-report",
-                                                         daemon=True)
+            if (stale or repair) and thread is None:
+                if repair:
+                    self._repair_at = now + REPORT_REPAIR_EVERY_S
+                    logger.info("The system report lacks NVIDIA details; checking the hardware again.")
+                thread = self._thread = threading.Thread(target=self._fetch, args=(rt, repair),
+                                                         name="vvl-metrics-report", daemon=True)
                 thread.start()
             waiting = self._value is None
         if waiting and thread is not None:
@@ -77,6 +85,10 @@ def metrics_payload() -> dict:
     sampler = current_app.config.get("VVL_LIVE_SAMPLER") or live.default_sampler()
     sample = sampler.sample()
     report = _holder().get(rt)
+    if live.report_lacks_nvidia_details(report, sample):
+        # Built while nvidia-smi was not answering. The cards are still matched by
+        # PCI address below; this replaces the report for everything else.
+        _holder().get(rt, repair=True)
 
     try:
         status = rt.supervisor.status()

@@ -24,8 +24,8 @@ UUID0 = "GPU-1b2e5c9a-0000-4000-8000-000000000001"
 UUID1 = "GPU-cefc9b14-0000-4000-8000-000000000002"
 
 SMI_TWO_GPUS = (
-    f"0, {UUID0}, 11, 49140, 2883, 45654, 48, NVIDIA RTX 6000 Ada Generation\n"
-    f"1, {UUID1}, 97, 49140, 40026, 8514, 71, NVIDIA RTX 6000 Ada Generation\n"
+    f"0, {UUID0}, 11, 49140, 2883, 45654, 48, 00000000:01:00.0, NVIDIA RTX 6000 Ada Generation\n"
+    f"1, {UUID1}, 97, 49140, 40026, 8514, 71, 00000000:61:00.0, NVIDIA RTX 6000 Ada Generation\n"
 )
 SMI_APPS = (
     f"4242, 38000, {UUID1}\n"
@@ -39,18 +39,18 @@ SMI_APPS = (
 def test_parse_nvidia_gpus_multi():
     rows = live.parse_nvidia_gpus(SMI_TWO_GPUS)
     assert [r["nvidia_index"] for r in rows] == [0, 1]
-    assert rows[0] == {"nvidia_index": 0, "uuid": UUID0, "name": "NVIDIA RTX 6000 Ada Generation",
+    assert rows[0] == {"nvidia_index": 0, "uuid": UUID0, "pci_bus_id": "0000:01:00.0", "name": "NVIDIA RTX 6000 Ada Generation",
                        "util_percent": 11.0, "vram_total_bytes": 49140 * MiB, "vram_used_bytes": 2883 * MiB,
                        "vram_free_bytes": 45654 * MiB, "temperature_c": 48.0}
     assert rows[1]["util_percent"] == 97.0 and rows[1]["temperature_c"] == 71.0
 
 
 def test_parse_nvidia_gpus_placeholders_and_junk():
-    text = ("0, GPU-aaa, [N/A], [N/A], [N/A], [N/A], [N/A], NVIDIA GB10\n"
+    text = ("0, GPU-aaa, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], NVIDIA GB10\n"
             "\n"
             "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n"
-            "x, GPU-bbb, 1, 2, 3, 4, 5, Broken index\n"
-            "1, GPU-ccc, 5, 8192, 100, 8092, [Not Supported], Card, with a comma\n")
+            "x, GPU-bbb, 1, 2, 3, 4, 5, 00000000:02:00.0, Broken index\n"
+            "1, GPU-ccc, 5, 8192, 100, 8092, [Not Supported], 00000000:03:00.0, Card, with a comma\n")
     rows = live.parse_nvidia_gpus(text)
     assert [r["nvidia_index"] for r in rows] == [0, 1]
     assert rows[0]["util_percent"] is None and rows[0]["vram_total_bytes"] is None
@@ -232,6 +232,56 @@ def test_build_gpus_empty_compute_apps_keeps_engine_bytes_unknown():
     gpus = live.build_gpus(load_report(), sample, engine_pids=[4242], engine_gpu_devices=[1])
     assert gpus[0]["engine_bytes"] == 0
     assert gpus[1]["engine_bytes"] is None and gpus[1]["other_bytes"] is None
+
+
+def pci_only_report():
+    """The report as it is built while nvidia-smi does not answer: cards from the PCI bus only."""
+    report = load_report()
+    for g in report["gpus"]:
+        g["name"] = "NVIDIA GPU (PCI 10de:26b1)"
+        g["vram_total_bytes"] = g["vram_free_bytes"] = None
+        g["details"] = {"pci_bus_id": g["details"]["pci_bus_id"], "kernel_driver": "nvidia"}
+    return report
+
+
+def test_build_gpus_matches_a_pci_only_report_by_bus_address():
+    sample = make_sampler().sample()
+    report = pci_only_report()
+    assert [g["details"]["pci_bus_id"] for g in report["gpus"]] == ["0000:01:00.0", "0000:61:00.0"]
+    gpus = live.build_gpus(report, sample, engine_pids=[4242], engine_gpu_devices=[1])
+    assert gpus == live.build_gpus(load_report(), sample, engine_pids=[4242], engine_gpu_devices=[1])
+    assert gpus[1]["util_percent"] == 97.0 and gpus[1]["engine_bytes"] == 38000 * MiB
+    assert gpus[1]["name"] == "NVIDIA RTX 6000 Ada Generation"
+
+
+def test_report_lacks_nvidia_details():
+    sample = make_sampler().sample()
+    assert live.report_lacks_nvidia_details(pci_only_report(), sample) is True
+    assert live.report_lacks_nvidia_details(load_report(), sample) is False
+    assert live.report_lacks_nvidia_details(None, sample) is False
+    # nvidia-smi is not answering now either: checking again would not help.
+    silent = make_sampler(FakeSmi(gpus_ok=False)).sample()
+    assert live.report_lacks_nvidia_details(pci_only_report(), silent) is False
+
+
+def test_report_holder_repairs_an_incomplete_report_at_a_limited_rate():
+    from vvl.api.metrics import ReportHolder
+
+    calls = []
+
+    class Rt:
+        def system_report(self, refresh=False):
+            calls.append(refresh)
+            return {"gpus": [], "n": len(calls)}
+
+    holder = ReportHolder()
+    assert wait_until(lambda: holder.get(Rt()) is not None)
+    assert calls == [False]
+    holder.get(Rt(), repair=True)
+    assert wait_until(lambda: calls == [False, True] and holder.get(Rt())["n"] == 2)
+    holder.get(Rt(), repair=True)   # too soon: no second re-check
+    holder.get(Rt())
+    assert calls == [False, True]
 
 
 def test_build_gpus_no_engine():
