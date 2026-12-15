@@ -137,7 +137,9 @@ export async function mount(panel) {
     async function removeBuild(build, { partial = false } = {}) {
         const removed = await actionDialog({
             title: partial ? `Delete partial download?` : `Remove ${build.label}?`,
-            body: [`Frees ${fmtBytes(build.installed_bytes || build.total_size_bytes)}.`],
+            body: [`Frees ${fmtBytes(build.installed_bytes || build.total_size_bytes)}.`,
+                build.location === 'huggingface'
+                    ? el('p', { class: 'help-text' }, 'This model is in the Hugging Face download location, so other programs that use it there will have to download it again.') : null],
             confirmLabel: partial ? 'Delete' : 'Remove',
             danger: true,
             describe: (err) => (err && err.status === 409

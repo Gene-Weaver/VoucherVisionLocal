@@ -1749,3 +1749,13 @@ table.dm-table td { vertical-align: middle; }
 table.dm-table th:first-child, table.dm-table td:first-child { padding-left: 14px; }
 table.dm-table th:last-child, table.dm-table td:last-child { padding-right: 14px; }
 .org-tag.dm-retires { color: var(--remote); border-color: var(--remote-border); background: var(--remote-soft); }
+
+/* ------------------------------------------------------ Models folder: places */
+.mf-places { margin: 8px 0 2px; display: flex; flex-direction: column; gap: 4px; }
+.mf-place-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.9rem; color: var(--muted); font-weight: 400; }
+.mf-place-line.mf-check { color: var(--text); cursor: pointer; }
+.mf-place-sub { padding-left: 24px; }
+.mf-path { font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere; }
+.mf-place + .mf-place { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.mf-place-title { font-weight: 600; font-size: 0.9rem; margin-bottom: 4px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.mf-place-path { font-family: var(--mono); font-size: 0.78rem; font-weight: 400; color: var(--faint); overflow-wrap: anywhere; }

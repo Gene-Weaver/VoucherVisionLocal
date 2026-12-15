@@ -89,7 +89,7 @@ export function mountDirectModels(host) {
         const pills = providers.filter(usable).flatMap((p) => p.models.map((m) => el('span', { class: 'org-pill' },
             dot(p.brand_color), m.label,
             el('button', { type: 'button', title: `Remove ${m.label}`, 'aria-label': `Remove ${m.label}`, onclick: () => change(p, { remove: [m.id] }) }, '×'))));
-        replace(mine, el('span', { class: 'org-mine-title' }, 'In your pickers'),
+        replace(mine, el('span', { class: 'org-mine-title' }, 'In your model catalog'),
             pills.length ? pills : el('span', { class: 'help-text' }, 'Add a model below to use it for OCR or parsing.'));
     }
 

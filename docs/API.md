@@ -1407,3 +1407,50 @@ HTTP 400. A removed model is also taken out of the current OCR and parsing choic
 
 `/v1/generation` offers reasoning, strength, output length and image detail for these
 models; a setting the model refuses is left out of the request.
+
+## 20. Where local models are kept: the models folder and the Hugging Face download location
+
+Code: `vvl/local_models.py` (`locate()` and the `hf_*` functions), `storage_info()` in
+`vvl/catalog.py`, the storage card in `ui/js/models_folder.js`, tests in `tests/test_downloads.py`.
+
+Two places can hold model files:
+
+| Place | Layout | Used when |
+|---|---|---|
+| Models folder (`models_dir`) | `<models_dir>/models/<org>/<repo>/<file>` (section 9) | a folder is chosen |
+| Hugging Face download location | `<hub>/models--<org>--<repo>/blobs/<sha256>` with a link at `snapshots/<revision>/<file>` | no folder is chosen, or `include_hf_models` is on |
+
+`<hub>` follows Hugging Face's own rules: `HF_HUB_CACHE`, else `HF_HOME/hub`, else
+`$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub`.
+
+- **No folder chosen** (`models_dir` is `null`, the default): new downloads go to the Hugging
+  Face location, in its layout, so a model is shared with other Hugging Face programs in both
+  directions. Models an earlier version downloaded into `<VVL_HOME>/models` are still found.
+  The llama.cpp engine stays in `<VVL_HOME>/models/engine`.
+- **A folder is chosen**: downloads go to that folder. With `include_hf_models: true`, models
+  already in the Hugging Face location are shown and used too.
+- A file is looked for in the models folder first, then in the Hugging Face location (any
+  downloaded revision of the repo).
+- Verifying: a Hugging Face blob is named after its sha256, so a link that resolves to a blob
+  named like the registry's sha256 (and has the registry's size) is verified without reading
+  it. A plain file there is hashed once and remembered in `<VVL_HOME>/hf-verified.json`.
+- Downloading there: the bytes go to `blobs/<sha256>` (`.partial` while in progress), then a
+  relative link is made in `snapshots/<revision>/`. Where links are not allowed, a hard link,
+  or the file itself, is used. No `refs/` entry is written.
+- Removing a model there removes its link and, when no other downloaded revision links to it,
+  the blob. Empty folders of the repo are removed.
+
+Settings: `models_dir` accepts `null` (back to "no folder chosen"); `include_hf_models` is a boolean.
+
+`GET /v1/models`: each local build has `location` (`"folder"`, `"huggingface"`, or `null` when
+nothing is on disk), and `local.storage` is:
+
+```json
+{"folder_chosen": true,
+ "folder": {"path": "...", "exists": true, "total_bytes": 0, "free_bytes": 0},
+ "huggingface": {"path": "...", "exists": true, "total_bytes": 0, "free_bytes": 0},
+ "include_huggingface": true, "downloads_to": "folder", "same_disk": false}
+```
+
+The storage card shows one size bar, or one per place when both are in use and `same_disk` is false.
+

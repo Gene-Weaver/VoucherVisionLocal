@@ -4,6 +4,8 @@ disk space, shared files, restart recovery, and the download routes."""
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -42,7 +44,8 @@ def _file(models_dir, name):
 def test_full_download(setup):
     rt, fake, models_dir = setup["rt"], setup["fake"], setup["models_dir"]
     build = _build(rt, "test-a")
-    assert rt.models.status(build) == {"install_state": "not_installed", "installed_bytes": 0, "download_job_id": None}
+    assert rt.models.status(build) == {"install_state": "not_installed", "installed_bytes": 0, "download_job_id": None,
+                                       "location": None}
     job = rt.models.start_download("test-a", fake.total("test-a"))
     done = wait_job(job)
     assert done["state"] == "done", done
@@ -51,7 +54,7 @@ def test_full_download(setup):
     assert _file(models_dir, "model-a.gguf").read_bytes() == fake.data["model-a.gguf"]
     assert not _file(models_dir, "model-a.gguf.partial").exists()
     assert rt.models.status(build) == {"install_state": "installed", "installed_bytes": fake.total("test-a"),
-                                       "download_job_id": None}
+                                       "download_job_id": None, "location": "folder"}
     index = json.loads((models_dir / "models" / ".vvl-verified.json").read_text())
     assert index["files"]["TestOrg/Test-VL-GGUF/model-a.gguf"]["sha256"] == sha(fake.data["model-a.gguf"])
 
@@ -437,3 +440,93 @@ def test_two_processes_cannot_write_the_same_file(setup, tmp_path):
         except JobError as exc:
             assert exc.code == "DOWNLOAD_FAILED" and "another VoucherVisionLocal" in exc.message
     assert not holder.path.exists(), "the lock file is removed when the download ends"
+
+
+# ------------------------------------------------ Hugging Face download location --
+
+def _hub(tmp_path):
+    return tmp_path / "hf_hub" / "models--TestOrg--Test-VL-GGUF"
+
+
+def _put_in_hub(tmp_path, fake, name, revision="someotherrevision"):
+    """A file as another Hugging Face program would have left it: a blob and a link to it."""
+    from p2util import sha
+
+    repo = _hub(tmp_path)
+    blob = repo / "blobs" / sha(fake.data[name])
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(fake.data[name])
+    link = repo / "snapshots" / revision / name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(os.path.relpath(blob, link.parent), link)
+    return link
+
+
+def test_no_folder_chosen_downloads_into_the_hugging_face_location(tmp_path, fake_server, vvl_env):
+    from vvl import local_models
+
+    fake = FakeModels(tmp_path, fake_server)
+    vvl_env["VVL_SETTINGS_PATH"].write_text("{}\n")          # no models folder chosen
+    rt = make_runtime(vvl_env["VVL_SETTINGS_PATH"], fake.registry_path, hf_base_url=fake_server.base_url,
+                      VVL_PRIVATE_PATH=str(vvl_env["VVL_PRIVATE_PATH"]))
+    build = _build(rt, "test-a")
+    assert local_models.is_default_folder(rt.models_dir())
+    done = wait_job(rt.models.start_download("test-a", fake.total("test-a")))
+    assert done["state"] == "done", done
+    repo = _hub(tmp_path)
+    link = repo / "snapshots" / build.hf_revision / "model-a.gguf"
+    assert link.is_symlink() and link.read_bytes() == fake.data["model-a.gguf"]
+    assert (repo / "blobs" / sha(fake.data["model-a.gguf"])).is_file()
+    assert not list(repo.rglob("*.partial"))
+    assert rt.models.status(build)["install_state"] == "installed"
+    assert rt.models.status(build)["location"] == "huggingface"
+    assert local_models.file_path(rt.models_dir(), build, build.files[0]) == link
+    # Nothing was written into VVL's own folder.
+    assert not (Path(rt.models_dir()) / "models").exists()
+
+    # test-b shares the projector: removing test-a keeps it.
+    wait_job(rt.models.start_download("test-b", fake.total("test-b")))
+    freed = rt.models.delete("test-a")
+    assert freed == len(fake.data["model-a.gguf"])
+    assert not link.exists() and not (repo / "blobs" / sha(fake.data["model-a.gguf"])).exists()
+    assert rt.models.status(_build(rt, "test-b"))["install_state"] == "installed"
+    rt.models.delete("test-b")
+    assert not repo.exists()
+
+
+def test_models_found_in_the_hugging_face_location_need_the_setting(setup, tmp_path, vvl_env):
+    from vvl import local_models, settings
+
+    rt, fake = setup["rt"], setup["fake"]
+    build = _build(rt, "test-a")
+    links = [_put_in_hub(tmp_path, fake, f.path) for f in build.files]
+    local_models.forget_hf_flag()
+    # A folder is chosen and the setting is off: the files are not seen.
+    assert rt.models.status(build)["install_state"] == "not_installed"
+    settings.save(settings.validate_update({"include_hf_models": True}), vvl_env["VVL_SETTINGS_PATH"])
+    local_models.forget_hf_flag()
+    status = rt.models.status(build)
+    assert status["install_state"] == "installed" and status["location"] == "huggingface"   # verified by the blob name, no hashing
+    assert local_models.file_path(rt.models_dir(), build, build.files[0]) == links[0]
+    # New downloads still go to the chosen folder.
+    done = wait_job(rt.models.start_download("test-b", fake.total("test-b")))
+    assert done["state"] == "done" and [f["state"] for f in done["files"]] == ["done", "skipped"]
+    assert _file(setup["models_dir"], "model-b.gguf").is_file()
+    assert rt.models.status(_build(rt, "test-b"))["location"] == "folder"
+
+    # A file with the right size and the wrong bytes is never used.
+    bad = _hub(tmp_path) / "snapshots" / "bad" / "model-a.gguf"
+    for link in links:
+        link.unlink()
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b"x" * len(fake.data["model-a.gguf"]))
+    assert rt.models.status(build)["install_state"] != "installed"
+
+
+def test_storage_info(setup, tmp_path):
+    from vvl import catalog
+
+    info = catalog.storage_info(str(setup["models_dir"]))
+    assert info["folder_chosen"] is True and info["downloads_to"] == "folder" and info["include_huggingface"] is False
+    assert info["huggingface"]["path"] == str(tmp_path / "hf_hub") and info["same_disk"] is True
+    assert info["folder"]["total_bytes"] > 0

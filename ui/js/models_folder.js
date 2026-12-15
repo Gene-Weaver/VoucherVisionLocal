@@ -5,7 +5,7 @@
 
 import { api, toast, toastError } from './api.js';
 import { el, icon, infoTip, replace, fmtBytes } from './dom.js';
-import { emit, on, loadSettings, updateCachedSettings } from './state.js';
+import { emit, on, updateCachedSettings } from './state.js';
 
 const OTHER_COLOR = '#8a8f98';
 let cardCount = 0;
@@ -108,6 +108,30 @@ function usageView(families, disk) {
     return [head, bar, legend, drive];
 }
 
+/** The same family list with only the builds whose files are in one place ('folder' or 'huggingface'). */
+function inPlace(families, place) {
+    return (families || []).map((f) => ({ ...f, builds: (f.builds || []).filter((b) => b.location === place) }));
+}
+
+/**
+ * One usage bar, or two when the models folder and the Hugging Face download
+ * location are on different disks (each bar with its own disk's free space).
+ */
+function usageBlocks(families, storage, fallbackDisk) {
+    if (!storage) return usageView(families, fallbackDisk);
+    const target = storage.downloads_to === 'huggingface' ? storage.huggingface : storage.folder;
+    if (!storage.include_huggingface || storage.same_disk) return usageView(families, target);
+    const blocks = [];
+    const folderFamilies = inPlace(families, 'folder');
+    if (storage.folder_chosen || downloaded(folderFamilies).length) {
+        blocks.push(el('div', { class: 'mf-place' }, el('div', { class: 'mf-place-title' }, 'Models folder', el('span', { class: 'mf-place-path' }, storage.folder.path)),
+            usageView(folderFamilies, storage.folder)));
+    }
+    blocks.push(el('div', { class: 'mf-place' }, el('div', { class: 'mf-place-title' }, 'Hugging Face download location', el('span', { class: 'mf-place-path' }, storage.huggingface.path)),
+        usageView(inPlace(families, 'huggingface'), storage.huggingface)));
+    return blocks;
+}
+
 /**
  * Put the Models folder card into `host`.
  * `onSaved` runs after a new folder is saved (the Engine tab reloads its own cards).
@@ -118,6 +142,8 @@ export function mountModelsFolder(host, { onSaved = null } = {}) {
     const input = el('input', { type: 'text', id: inputId, spellcheck: 'false', autocomplete: 'off' });
     const warnings = el('div');
     const usage = el('div', { class: 'mf-usage' });
+    const places = el('div', { class: 'mf-places' });
+    let storage = null;       // GET /v1/models -> local.storage
     const save = el('button', { type: 'button', class: 'button', onclick: saveFolder }, 'Save');
     const bridge = window.vvlDesktop;
     const browse = bridge && typeof bridge.pickFolder === 'function'
@@ -164,14 +190,43 @@ export function mountModelsFolder(host, { onSaved = null } = {}) {
         }
     }
 
-    async function loadPath() {
+    async function saveSetting(change, done) {
         try {
-            const settings = await loadSettings({ force: true });
-            // Do not overwrite a path the user is typing.
-            if (document.activeElement !== input) input.value = (settings && settings.models_dir) || '';
-        } catch (_) {
-            // The card still works; the usage bar reports its own problems.
+            const saved = await api.put('/v1/settings', change);
+            const { warnings: list, ...settings } = saved || {};
+            updateCachedSettings(settings);
+            showWarnings(list);
+            toast(done, 'success');
+            emit('models-changed');
+            if (onSaved) onSaved();
+        } catch (err) {
+            toastError(err, 'The setting was not saved');
         }
+    }
+
+    /** The folder field, and how the Hugging Face download location is used. */
+    function renderPlaces() {
+        if (!storage) return;
+        const chosen = storage.folder_chosen;
+        // Do not overwrite a path the user is typing.
+        if (document.activeElement !== input) input.value = chosen ? storage.folder.path : '';
+        input.placeholder = 'No folder chosen: models download to the Hugging Face location';
+        const hfPath = el('code', { class: 'mf-path' }, storage.huggingface.path);
+        if (!chosen) {
+            replace(places, el('div', { class: 'mf-place-line' }, icon('folder', { size: 14 }),
+                el('span', null, 'Models download to the Hugging Face location: ', hfPath),
+                infoTip('The folder Hugging Face programs use on this computer, so a model downloaded by either is shared. Choose a folder above to keep models somewhere else.')));
+            return;
+        }
+        const box = el('input', { type: 'checkbox', checked: storage.include_huggingface,
+            onchange: (e) => saveSetting({ include_hf_models: e.target.checked },
+                e.target.checked ? 'Models from the Hugging Face location are included.' : 'Models from the Hugging Face location are left out.') });
+        replace(places,
+            el('label', { class: 'mf-place-line mf-check' }, box, 'Include models from Hugging Face download location',
+                infoTip('Also shows and uses models already downloaded by Hugging Face programs. New downloads still go to the folder above.')),
+            el('div', { class: 'mf-place-line mf-place-sub' }, hfPath,
+                el('button', { type: 'button', class: 'link-button',
+                    onclick: () => saveSetting({ models_dir: null }, 'Models now download to the Hugging Face location.') }, 'Use this location instead of a folder')));
     }
 
     let loading = false;
@@ -183,7 +238,9 @@ export function mountModelsFolder(host, { onSaved = null } = {}) {
                 api.get('/v1/models', { timeoutMs: 60000 }),
                 api.get('/v1/system', { query: { refresh: '1' }, timeoutMs: 60000 }).catch(() => null),
             ]);
-            replace(usage, usageView((models.local && models.local.families) || [], system && system.disk));
+            storage = (models.local && models.local.storage) || null;
+            renderPlaces();
+            replace(usage, usageBlocks((models.local && models.local.families) || [], storage, system && system.disk));
         } catch (_) {
             replace(usage, el('p', { class: 'help-text' }, 'The space used by models could not be read.'));
         } finally {
@@ -196,9 +253,10 @@ export function mountModelsFolder(host, { onSaved = null } = {}) {
             el('label', { for: inputId }, 'Folder'),
             infoTip('Use a local drive with plenty of free space, outside Dropbox or OneDrive.', 'start')),
         el('div', { class: 'row row-grow' }, input, browse, save),
+        places,
         warnings,
         usage));
-    const refresh = () => { loadPath(); loadUsage(); };
+    const refresh = () => { loadUsage(); };
     on('models-changed', refresh);
     on('job-finished', (job) => { if (job && job.kind === 'model_download') loadUsage(); });
     refresh();

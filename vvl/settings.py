@@ -43,7 +43,7 @@ THEMES = ("light", "dark", "system")
 SETUP_USAGES = ("openrouter", "local", "both")
 MAX_OCR_ENGINES = 4
 
-ALLOWED_KEYS = ("models_dir", "output_dir", "output_types", "selection", "enrichment", "ui", "engine", "generation", "openrouter", "direct", "setup")
+ALLOWED_KEYS = ("models_dir", "output_dir", "output_types", "selection", "enrichment", "ui", "engine", "generation", "openrouter", "direct", "setup", "include_hf_models")
 NESTED_KEYS = {
     "output_types": ("xlsx", "label_collage", "input_image", "ocr_txt"),
     "selection": ("ocr", "parse"),
@@ -79,7 +79,11 @@ ENGINE_IDLE_MAX_MINUTES = 7 * 24 * 60
 ENGINE_MAX_GPU_INDEX = 63
 
 DEFAULTS: dict[str, Any] = {
-    "models_dir": None,  # None means <VVL_HOME>/models
+    # None: no folder chosen. New model downloads then go to the Hugging Face download
+    # location (vvl/local_models.py); the engine and older downloads are in <VVL_HOME>/models.
+    "models_dir": None,
+    # With a folder chosen: also show and use models found in the Hugging Face download location.
+    "include_hf_models": False,
     "output_dir": None,  # None means <VVL_HOME>/runs (vvl/outputs.py)
     # Optional saved outputs (json is always saved and cannot be turned off).
     "output_types": {"xlsx": True, "label_collage": True, "input_image": True, "ocr_txt": True},
@@ -155,6 +159,7 @@ def _sanitize_loaded(settings: dict) -> dict:
         clean["models_dir"] = _validate_models_dir(clean.get("models_dir")) if clean.get("models_dir") else None
     except SettingsError:
         clean["models_dir"] = None
+    clean["include_hf_models"] = clean.get("include_hf_models") is True
     try:
         clean["output_dir"] = _validate_dir("output_dir", clean.get("output_dir")) if clean.get("output_dir") else None
     except SettingsError:
@@ -460,7 +465,12 @@ def validate_update(update: Any, validate_ids: Callable[[list[str], str], None] 
         )
     changes: dict[str, Any] = {}
     if "models_dir" in update:
-        changes["models_dir"] = _validate_models_dir(update["models_dir"])
+        # null goes back to "no folder chosen" (the Hugging Face download location).
+        changes["models_dir"] = None if update["models_dir"] is None else _validate_models_dir(update["models_dir"])
+    if "include_hf_models" in update:
+        if not isinstance(update["include_hf_models"], bool):
+            raise SettingsError("include_hf_models must be true or false.", {"field": "include_hf_models"})
+        changes["include_hf_models"] = update["include_hf_models"]
     if "output_dir" in update:
         # null goes back to the default folder (<VVL_HOME>/runs).
         changes["output_dir"] = None if update["output_dir"] is None else _validate_dir("output_dir", update["output_dir"])
@@ -576,6 +586,10 @@ def save(changes: dict, path: Path | None = None) -> dict:
         text = _HEADER + "\n" + yaml.safe_dump(raw, sort_keys=False, allow_unicode=True, default_flow_style=False)
         atomic_write_text(path, text, mode=0o644)
         logger.info("Settings saved (%s).", ", ".join(sorted(changes)) or "no changes")
+    if "include_hf_models" in changes or "models_dir" in changes:
+        from vvl import local_models
+
+        local_models.forget_hf_flag()
     return load(path)
 
 

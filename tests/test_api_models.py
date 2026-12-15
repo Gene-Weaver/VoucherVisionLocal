@@ -59,7 +59,7 @@ def test_models_shape(client, auth, no_system):
     assert qwen["id"] == "qwen3-vl" and qwen["status"] == "verified"
     build = next(b for b in qwen["builds"] if b["id"] == "qwen3-vl-8b-q8")
     assert set(build) == {"id", "model_id", "label", "params", "quant", "tier", "hf_repo", "total_size_bytes",
-                          "files", "install_state", "installed_bytes", "download_job_id", "recommended", "fit",
+                          "files", "install_state", "installed_bytes", "download_job_id", "location", "recommended", "fit",
                           "runnable", "unavailable_reason"}
     assert build["model_id"] == "local:qwen3-vl-8b-q8"
     assert build["total_size_bytes"] == 9461809184

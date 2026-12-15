@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1027] - 2026-12-14
+
+- **Models download to the Hugging Face location**: Until you choose a models folder, local models now download to the folder Hugging Face programs use on this computer, so a model downloaded by either is shared. Models you already downloaded are still found.
+- **Include models from Hugging Face download location**: With a models folder chosen, a new checkbox on the Models tab also shows and uses models already in the Hugging Face location. When the two are on different disks, each gets its own size bar.
+
 ## [0.3.1026] - 2026-12-14
 
 - **Setup page**: The first choice is now **Cloud** (run models using APIs: OpenRouter, Gemini, OpenAI, Anthropic).

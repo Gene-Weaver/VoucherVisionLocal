@@ -40,6 +40,13 @@ def vvl_env(tmp_path, monkeypatch):
     monkeypatch.setenv("VVL_WFO_AUTO_DOWNLOAD", "0")
     # Nor the checkout's own World Flora Online database (vvl/enrichment/wfo_backbone.db).
     monkeypatch.setenv("VVL_WFO_LOCAL_COPY", "0")
+    # Never the real Hugging Face download location (vvl/local_models.py).
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf_hub"))
+    for name in ("HUGGINGFACE_HUB_CACHE", "HF_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    from vvl import local_models
+
+    local_models.forget_hf_flag()
     return {key: Path(value) for key, value in env.items()}
 
 

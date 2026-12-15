@@ -98,11 +98,50 @@ def _install_info(build, runtime, models_dir) -> dict:
     if runtime is not None:
         return runtime.models.status(build)
     from vvl import settings as settings_mod
-    from vvl.local_models import disk_status
+    from vvl.local_models import build_location, disk_status
 
     models_dir = models_dir or settings_mod.load()["models_dir"]
     disk = disk_status(models_dir, build)
-    return {"install_state": disk["state"], "installed_bytes": disk["installed_bytes"], "download_job_id": None}
+    return {"install_state": disk["state"], "installed_bytes": disk["installed_bytes"], "download_job_id": None,
+            "location": build_location(models_dir, build)}
+
+
+def _place(path) -> dict:
+    """A folder with the size and free space of the disk it is on."""
+    import os
+    import shutil
+
+    from vvl.system.probes.disk import find_existing_parent
+
+    out = {"path": str(path), "exists": os.path.isdir(path), "total_bytes": None, "free_bytes": None, "device": None}
+    parent = find_existing_parent(str(path))
+    if parent:
+        try:
+            usage = shutil.disk_usage(parent)
+            out.update(total_bytes=usage.total, free_bytes=usage.free, device=os.stat(parent).st_dev)
+        except OSError:
+            pass
+    return out
+
+
+def storage_info(models_dir: str) -> dict:
+    """Where local model files are kept (docs/API.md section 20)."""
+    from vvl import local_models
+
+    default = local_models.is_default_folder(models_dir)
+    folder = _place(models_dir)
+    hub = _place(local_models.hf_hub_dir())
+    same = folder["device"] is not None and folder["device"] == hub["device"]
+    folder.pop("device")
+    hub.pop("device")
+    return {
+        "folder_chosen": not default,
+        "folder": folder,
+        "huggingface": hub,
+        "include_huggingface": local_models.hf_included(models_dir),
+        "downloads_to": local_models.HUGGINGFACE if default else local_models.FOLDER,
+        "same_disk": same,
+    }
 
 
 def _engine_installed(runtime, models_dir) -> bool:
@@ -151,6 +190,8 @@ def _local_section(local_models, report, runtime=None, models_dir=None) -> tuple
                 "install_state": info["install_state"],
                 "installed_bytes": info["installed_bytes"],
                 "download_job_id": info["download_job_id"],
+                # "folder" | "huggingface" | None: where the files on disk are.
+                "location": info.get("location"),
                 "recommended": build.id == recommended,
                 "fit": fits[build.id],
                 "runnable": reason is None,
@@ -187,7 +228,10 @@ def _local_section(local_models, report, runtime=None, models_dir=None) -> tuple
             "primary_family": bool(family.primary_family),
             "builds": builds,
         })
-    return {"families": families}, sel_ocr, sel_parse
+    from vvl import settings as settings_mod
+
+    where = models_dir or (runtime.models_dir() if runtime is not None else settings_mod.load()["models_dir"])
+    return {"families": families, "storage": storage_info(where)}, sel_ocr, sel_parse
 
 
 def openrouter_entry(spec, store: SecretStore, settings: dict | None) -> dict:
