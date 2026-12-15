@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1025] - 2026-12-14
+
+- **Faster OpenAI batches**: OpenAI models now run up to 32 requests at a time (it was 4). A **Parallel** control on the OpenAI card of the Models tab changes it, and batches on the VVL tab follow it.
+- **Setup page**: Added a link to the Keys tab for using your own provider keys.
+
 ## [0.3.1024] - 2026-12-14
 
 - **Direct models tab**: The Models tab has a third tab, **Direct**, for models you run with your own provider key. It lists the models OpenAI offers your key, newest first, with an estimated cost per 1,000 images and a retirement date where one is announced. Add the ones you want and they appear in the OCR and parsing pickers. Google Gemini and Anthropic Claude are shown as coming soon.

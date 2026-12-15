@@ -168,6 +168,15 @@ export function mountDirectModels(host) {
         ];
     }
 
+    function parallelControl(p) {
+        const [min, max] = p.concurrency_range || [1, 32];
+        const levels = [1, 2, 4, 8, 16, 32].filter((n) => n >= min && n <= max);
+        return el('span', { class: 'org-conc' }, 'Parallel',
+            infoTip(`Model requests sent to ${short(p)} at the same time during a batch. Lower it if ${short(p)} answers that the account is rate-limited.`),
+            el('span', { class: 'org-seg', role: 'group', 'aria-label': 'Parallel requests' }, levels.map((n) =>
+                el('button', { type: 'button', 'aria-pressed': String(n === p.concurrency), onclick: () => change(p, { concurrency: n }) }, String(n)))));
+    }
+
     function card(p) {
         const node = el('div', { class: 'dm-card' },
             el('div', { class: 'dm-head' },
@@ -176,6 +185,7 @@ export function mountDirectModels(host) {
                 el('span', { class: 'dm-spacer' }),
                 usable(p) && p.configured && p.models_state === 'loaded'
                     ? el('span', { class: 'org-sub' }, `${p.available.filter((m) => !m.hidden).length} models`) : null,
+                usable(p) && p.configured ? parallelControl(p) : null,
                 usable(p) && p.configured
                     ? el('button', { type: 'button', class: 'link-button', onclick: () => gotoTab('keys', p.id) }, 'Manage key') : null),
             el('div', { class: 'dm-body' }, body(p)));

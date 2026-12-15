@@ -46,7 +46,9 @@ THINKING_LEVELS = ("low", "medium", "high")
 TIMEOUT_SECONDS = 600.0
 MAX_RETRIES = 4
 BACKOFF_SECONDS = (2.0, 5.0, 10.0, 20.0)
-CONCURRENCY = 4
+CONCURRENCY_MIN = 1
+CONCURRENCY_MAX = 32
+CONCURRENCY_DEFAULT = 32
 OFF_EFFORTS = ("none", "minimal", "low", None)
 TOKEN_FIELDS = ("max_completion_tokens", "max_tokens")
 MAX_ATTEMPTS = 8
@@ -86,6 +88,15 @@ def added_models(settings: dict | None, provider_id: str) -> list[str]:
     """The models the user added on the "Direct models" tab for one provider."""
     block = ((settings or {}).get("direct") or {}).get(provider_id) or {}
     return [m for m in block.get("models") or [] if isinstance(m, str)]
+
+
+def concurrency(settings: dict | None, provider_id: str) -> int:
+    """How many requests run at once for one provider (setting `direct.<id>.concurrency`)."""
+    block = ((settings or {}).get("direct") or {}).get(provider_id) or {}
+    value = block.get("concurrency")
+    if not isinstance(value, int) or isinstance(value, bool):
+        value = CONCURRENCY_DEFAULT
+    return max(CONCURRENCY_MIN, min(CONCURRENCY_MAX, value))
 
 
 def list_price(spec, name: str) -> dict | None:
@@ -146,6 +157,7 @@ class DirectEngine:
         self._client = client
         self._sleep = sleep
         self._limiter = limiter or _limiter_for(ref.provider or "")
+        self._concurrency = concurrency(self._settings, ref.provider or "")
         self._memo_key = (base_url, ref.name)
         self._price = price or {}
 
@@ -241,7 +253,7 @@ class DirectEngine:
             token_fields = token_fields[token_fields.index(memo["tokens"]):]
         use_schema = want_schema and memo.get("schema", True)
         last = None
-        with self._limiter.slot(CONCURRENCY):
+        with self._limiter.slot(self._concurrency):
             for _ in range(MAX_ATTEMPTS):
                 effort = efforts[0]
                 engine = self._engine(effort=effort, limit=limit, detail=detail, token_field=token_fields[0],

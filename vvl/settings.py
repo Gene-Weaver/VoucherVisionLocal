@@ -95,7 +95,7 @@ DEFAULTS: dict[str, Any] = {
         "context": {},
     },
     "openrouter": {"models": [], "concurrency": 32, "private_only": False},
-    # Models added from the "Direct models" tab, per provider id: {"openai": {"models": [...]}}.
+    # Models added from the "Direct models" tab, per provider id: {"openai": {"models": [...], "concurrency": 1-32}}.
     "direct": {},
     # usage: how this computer runs models (openrouter | local | both); None until chosen.
     "setup": {"usage": None},
@@ -245,8 +245,8 @@ def _validate_direct(value: Any) -> dict:
     for provider_id, block in value.items():
         if not isinstance(provider_id, str) or not _DIRECT_PROVIDER.match(provider_id):
             raise SettingsError("direct has a provider id that is not valid.", {"field": "direct"})
-        if not isinstance(block, dict) or set(block) - {"models"}:
-            raise SettingsError(f"direct.{provider_id} must be an object with a models list.", {"field": f"direct.{provider_id}"})
+        if not isinstance(block, dict) or set(block) - {"models", "concurrency"}:
+            raise SettingsError(f"direct.{provider_id} must be an object with models and concurrency.", {"field": f"direct.{provider_id}"})
         models = block.get("models", [])
         if not isinstance(models, list) or len(models) > DIRECT_MAX_MODELS:
             raise SettingsError(f"direct.{provider_id}.models must be a list of at most {DIRECT_MAX_MODELS} model names.",
@@ -259,6 +259,12 @@ def _validate_direct(value: Any) -> dict:
             if name not in names:
                 names.append(name)
         out[provider_id] = {"models": names}
+        if "concurrency" in block:
+            number = block["concurrency"]
+            if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 32:
+                raise SettingsError(f"direct.{provider_id}.concurrency must be a number from 1 to 32.",
+                                    {"field": f"direct.{provider_id}.concurrency"})
+            out[provider_id]["concurrency"] = number
     return out
 
 

@@ -85,12 +85,13 @@ def refresh_models(provider_id):
 
 @bp.put("/v1/providers/<provider_id>/models")
 def put_models(provider_id):
-    """{"add": [...], "remove": [...]}: which of this provider's models the pickers offer."""
+    """{"add": [...], "remove": [...], "concurrency": n}: which of this provider's models the
+    pickers offer, and how many requests run at once."""
     spec = find_provider(provider_id)
     if spec.role != "model_provider" or spec.kind != direct_engines.KIND:
         raise ApiError("INVALID_INPUT", f"Models of {spec.label} cannot be added here.", status=400)
     body = json_body()
-    unknown = sorted(set(body) - {"add", "remove"})
+    unknown = sorted(set(body) - {"add", "remove", "concurrency"})
     if unknown:
         raise ApiError("INVALID_INPUT", "Unknown fields.", status=400, details={"unknown_keys": unknown})
     names = {}
@@ -113,7 +114,11 @@ def put_models(provider_id):
     wanted = [m for m in before if m not in set(names["remove"])]
     wanted += [m for m in names["add"] if m not in wanted]
     direct = dict(current.get("direct") or {})
-    direct[spec.id] = {"models": wanted}
+    block = dict(direct.get(spec.id) or {})
+    block["models"] = wanted
+    if "concurrency" in body:
+        block["concurrency"] = body["concurrency"]
+    direct[spec.id] = block
     try:
         changes = settings.validate_update({"direct": direct})
     except settings.SettingsError as exc:

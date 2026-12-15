@@ -562,6 +562,20 @@ export async function mount(panel) {
             action: button('Browse', go), required: true };
     }
 
+    /** Your own provider keys (OpenAI and others) are managed on the Keys tab; this only points there. */
+    function directItem() {
+        const title = 'Your own provider keys';
+        const saved = (data.providers || []).filter((p) => p.role === 'model_provider' && p.id !== 'openrouter' && p.configured);
+        const go = () => gotoTab('keys');
+        if (saved.length) {
+            return { id: 'direct', status: 'done', title, text: `Saved: ${saved.map((p) => p.label).join(', ')}`,
+                action: button('Keys', go, { primary: false }), required: false };
+        }
+        return { id: 'direct', status: 'todo', title, text: 'Optional: use your own OpenAI key instead of OpenRouter.',
+            tip: 'Add the key on the Keys tab, then pick models on the Models tab under Direct.',
+            action: button('Open Keys', go, { primary: false }), required: false };
+    }
+
     function systemItem() {
         const title = 'Hardware';
         if (!data.system) {
@@ -711,7 +725,7 @@ export async function mount(panel) {
     function items() {
         // The app, Python and the label detector are needed whatever the choice, so they show before it.
         const list = [appItem(), pythonItem(), detectorItem(), gpuItem(), wfoItem(), outputItem()].filter(Boolean);
-        if (wantsCloud()) list.push(keyItem(), pickItem());
+        if (wantsCloud()) list.push(keyItem(), pickItem(), directItem());
         if (wantsLocal()) list.push(systemItem(), folderItem(), engineItem(), modelItem());
         return list;
     }

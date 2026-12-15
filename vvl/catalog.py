@@ -279,6 +279,8 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
         "models_error": models_error,
         "models": entry_models,
         "available": available,
+        "concurrency": direct_engines.concurrency(settings, spec.id) if has_engine else None,
+        "concurrency_range": [direct_engines.CONCURRENCY_MIN, direct_engines.CONCURRENCY_MAX] if has_engine else None,
         "runnable": has_engine and configured,
         "unavailable_reason": reason,
     }

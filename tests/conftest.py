@@ -43,6 +43,41 @@ def vvl_env(tmp_path, monkeypatch):
     return {key: Path(value) for key, value in env.items()}
 
 
+class OutsideConnection(AssertionError):
+    """A test tried to reach a computer other than this one."""
+
+
+@pytest.fixture(autouse=True)
+def no_outside_connections(monkeypatch, vvl_env):
+    """The test suite never talks to a real service, so it can never spend money.
+
+    Two locks, both always on:
+      * the credentials file is an empty scratch file (vvl_env), never the real PRIVATE.yaml;
+      * any connection to an address that is not this computer fails the test.
+    Paid checks against a real provider are run by hand, outside tests/.
+    """
+    from vvl import paths
+
+    real = REPO / "PRIVATE.yaml"
+    assert paths.private_path().resolve() != real.resolve(), "tests must never read the real PRIVATE.yaml"
+
+    def is_local(address) -> bool:
+        if not isinstance(address, tuple):          # a Unix socket path
+            return True
+        host = str(address[0])
+        return host in ("localhost", "::1", "0.0.0.0", "") or host.startswith("127.")
+
+    def guard(original):
+        def connect(self, address, *args, **kwargs):
+            if not is_local(address):
+                raise OutsideConnection(f"a test tried to connect to {address!r}; tests must stay on this computer")
+            return original(self, address, *args, **kwargs)
+        return connect
+
+    monkeypatch.setattr(socket.socket, "connect", guard(socket.socket.connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", guard(socket.socket.connect_ex))
+
+
 # A modern glibc, so engine-build choices never depend on the test machine's C
 # library (the lock's Linux CUDA builds need glibc 2.38). Tests about glibc pass
 # an explicit value to vvl.llama.variants.assess or pin a different one.

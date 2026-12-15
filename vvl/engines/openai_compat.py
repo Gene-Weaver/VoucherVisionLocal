@@ -212,6 +212,8 @@ class OpenAICompatEngine:
                 raise self._error(f"The request to {who.lower()} failed ({type(exc).__name__}).") from None
             self._report(body, response)
             if response.status_code in RETRY_STATUS and attempt < self.config.max_retries:
+                logger.info("%s answered HTTP %s for %s; trying again (attempt %d).", who, response.status_code,
+                            self.config.model, attempt + 1)
                 self._backoff(attempt, response)
                 attempt += 1
                 continue

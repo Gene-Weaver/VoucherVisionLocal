@@ -173,6 +173,12 @@ def test_models_refresh(fake_app, fake_server, auth):
     catalog = client.get("/v1/models", headers=auth).get_json()
     assert [s["model_id"] for s in catalog["selectable"]["ocr"] if s["group"] == "API"] == [
         "api:fakeai:beta", "api:fakeai:alpha"]
+    # Requests at a time: 32 unless changed, 1 to 32.
+    assert entry["concurrency"] == 32 and entry["concurrency_range"] == [1, 32]
+    assert put({"concurrency": 4}).get_json()["concurrency"] == 4
+    assert [m["id"] for m in put({"add": []}).get_json()["models"]] == ["beta", "alpha"]   # models are kept
+    assert put({"concurrency": 33}).status_code == 400
+    assert put({"concurrency": "4"}).status_code == 400
     # The per-step chips (reasoning, output length, image detail) are offered for these models.
     assert client.put("/v1/selection", headers=auth, json={"ocr": ["api:fakeai:beta"]}).status_code == 200
     gen = client.get("/v1/generation", headers=auth).get_json()

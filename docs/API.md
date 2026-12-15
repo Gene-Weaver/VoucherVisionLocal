@@ -1375,8 +1375,11 @@ Code: `vvl/engines/direct.py` (registered for provider kind `openai_compat`), te
 - The per-step choices of `/v1/generation` (reasoning, strength, output length, image
   detail) apply; a `thinking_level` on the request overrides them.
 - Cost: OpenAI reports no prices. See the list-price note below; without one, cost fields are 0.
-- At most 4 requests run at a time.
-- Not built yet: a concurrency setting, Gemini and Anthropic engines.
+- Requests at a time: setting `direct.<provider id>.concurrency`, 1 to 32, default 32 (the
+  "Parallel" control on the provider's card; `concurrency` in the `PUT` below). Measured
+  2026-12-14 with `gpt-6-luna` on the 20 bench sheets, label collage on the CPU: 32 at a
+  time 91.6 sheets/min (32 of 32, no rate-limit retries); 4 at a time 25.8; 1 at a time 6.8.
+- Not built yet: Gemini and Anthropic engines.
 
 ### The "Direct" tab of the Models tab
 
@@ -1397,8 +1400,9 @@ An entry of `/v1/models` `api.providers` for such a provider has:
   same estimate the OpenRouter gallery shows. No exact match: all three are `null`. The
   same price fills the cost fields of results.
 
-`PUT /v1/providers/<provider_id>/models` with `{"add": [...], "remove": [...]}` changes the
-added models and answers with the provider's entry. A name the provider does not list is
+`PUT /v1/providers/<provider_id>/models` with `{"add": [...], "remove": [...], "concurrency": n}`
+(each optional) changes the added models and the requests at a time, and answers with the
+provider's entry (which carries `concurrency` and `concurrency_range`). A name the provider does not list is
 HTTP 400. A removed model is also taken out of the current OCR and parsing choice.
 
 `/v1/generation` offers reasoning, strength, output length and image detail for these

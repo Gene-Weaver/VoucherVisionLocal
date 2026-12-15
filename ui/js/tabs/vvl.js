@@ -183,16 +183,24 @@ export async function mount(panel) {
             : null);
     }
 
-    /** How many requests OpenRouter runs at once (1 to 32), when a chosen model is on OpenRouter; else null. */
-    function openRouterLimit() {
+    /** The cloud provider in use with the lowest "requests at a time" setting (1 to 32): {limit, label}; else null. */
+    function hostedCap() {
         const ids = [...selection.ocr, ...(needsParse() && selection.parse ? [selection.parse] : [])];
-        if (!ids.some((id) => typeof id === 'string' && id.startsWith('api:openrouter:'))) return null;
-        const provider = apiProviders.find((x) => x.id === 'openrouter');
-        const n = provider && Number(provider.concurrency);
-        return Number.isInteger(n) && n > 0 ? n : 32;
+        let cap = null;
+        for (const provider of apiProviders) {
+            if (!ids.some((id) => typeof id === 'string' && id.startsWith(`api:${provider.id}:`))) continue;
+            const n = Number(provider.concurrency);
+            const limit = Number.isInteger(n) && n > 0 ? n : 32;
+            if (!cap || limit < cap.limit) cap = { limit, label: provider.label };
+        }
+        return cap;
+    }
+    function openRouterLimit() {
+        const cap = hostedCap();
+        return cap ? cap.limit : null;
     }
 
-    /** Batch runs should not start more requests at once than the local engine has slots, or than OpenRouter is set to run. */
+    /** Batch runs should not start more requests at once than the local engine has slots, or than the cloud provider in use is set to run. */
     function applyConcurrencyLimit() {
         const local = localModelsInUse().all.length > 0;
         const hosted = openRouterLimit();
@@ -220,7 +228,7 @@ export async function mount(panel) {
             const over = limited && Number(item.slider.value) > cap;
             item.note.hidden = !limited;
             if (limited) {
-                const who = hosted && cap === hosted ? `OpenRouter limit: ${cap}` : `Engine limit: ${cap}`;
+                const who = hosted && cap === hosted ? `${hostedCap().label} limit: ${cap}` : `Engine limit: ${cap}`;
                 replace(item.note, who, infoTip(over ? 'Extra requests wait automatically.' : 'Maximum concurrent requests for the current model. Label collages are built ahead automatically, as fast as this computer allows.'));
             } else {
                 clear(item.note);
