@@ -8,7 +8,7 @@ Shape (docs/API.md, GET/PUT /v1/settings):
     models_dir: absolute path
     output_dir: absolute path (where runs are saved; null = <VVL_HOME>/runs)
     selection:  {ocr: [model_id, ...], parse: model_id}
-    enrichment: {elevation: bool, wfo_source: off | vvgo | local}
+    enrichment: {elevation: bool, wfo_source: off | local}
     ui:         {theme: light | dark | system}
     engine:     {variant: "auto" | <variant id>, context_size: "auto" | int,
                  parallel: "auto" | int (request slots per engine),
@@ -38,7 +38,7 @@ from vvl.fileutil import atomic_write_text
 logger = logging.getLogger(__name__)
 
 DEMO_MODEL_ID = "demo:mock"
-WFO_SOURCES = ("off", "vvgo", "local")
+WFO_SOURCES = ("off", "local")
 THEMES = ("light", "dark", "system")
 SETUP_USAGES = ("openrouter", "local", "both")
 MAX_OCR_ENGINES = 4

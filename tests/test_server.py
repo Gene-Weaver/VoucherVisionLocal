@@ -101,7 +101,7 @@ def test_elevation_failures_are_quiet(fake_server):
     assert vvgo_client.elevation_for_record("not a record") is None
 
 
-def test_vvgo_base_url_from_registry():
+def test_elevation_base_url():
     assert vvgo_client.vvgo_base_url().startswith("https://")
 
 

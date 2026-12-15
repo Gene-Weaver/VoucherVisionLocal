@@ -78,6 +78,7 @@ class StepOptions:
     """Per-step request options (OCR or parsing)."""
 
     max_tokens: int | None = 4096
+    max_tokens_field: str = "max_tokens"             # OpenAI's own API calls it max_completion_tokens
     sampling: dict = field(default_factory=dict)    # temperature, top_p, ... sent as-is
     image_first: bool = True                         # OCR: image part before the prompt text
     extra_body: dict = field(default_factory=dict)   # e.g. {"chat_template_kwargs": {...}}
@@ -308,7 +309,7 @@ class OpenAICompatEngine:
     def _body(self, messages: list, step: StepOptions, *, response_format: dict | None = None) -> dict:
         body = {"model": self.config.model, "messages": messages, "stream": False}
         if step.max_tokens:
-            body["max_tokens"] = int(step.max_tokens)
+            body[step.max_tokens_field or "max_tokens"] = int(step.max_tokens)
         body.update(step.sampling or {})
         body.update(self.config.extra_body or {})
         body.update(step.extra_body or {})

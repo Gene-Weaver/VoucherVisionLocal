@@ -150,7 +150,7 @@ def test_models_refresh(fake_app, fake_server, auth):
     entry = response.get_json()
     assert entry["models_state"] == "loaded"
     assert [m["model_id"] for m in entry["models"]] == ["api:fakeai:alpha", "api:fakeai:beta"]
-    assert entry["runnable"] is False
+    assert entry["runnable"] is True   # an OpenAI-compatible provider with a saved key
     assert FAKE_KEY not in response.get_data(as_text=True)
 
     catalog = client.get("/v1/models", headers=auth).get_json()
@@ -171,6 +171,6 @@ def test_models_refresh(fake_app, fake_server, auth):
 
 
 def test_refresh_rejected_for_non_model_provider(client, auth):
-    response = client.post("/v1/providers/vvgo/models/refresh", headers=auth)
+    response = client.post("/v1/providers/huggingface/models/refresh", headers=auth)
     assert response.status_code == 400
     assert response.get_json()["error_code"] == "INVALID_INPUT"

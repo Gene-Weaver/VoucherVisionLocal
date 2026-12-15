@@ -13,11 +13,6 @@
 version: 1
 
 credentials:
-  # VoucherVisionGO account — data enrichment helpers (World Flora Online name
-  # checks, elevation lookups) served by the hosted VoucherVisionGO API.
-  vvgo:
-    api_key: ""
-
   # Google Gemini (Google AI Studio key).
   gemini:
     api_key: ""

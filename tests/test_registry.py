@@ -22,7 +22,7 @@ VALID_PROVIDER = {
 def test_shipped_providers_load():
     providers = loader.load_providers()
     ids = [p.id for p in providers.providers]
-    assert ids == ["vvgo", "gemini", "anthropic", "openai", "openrouter", "huggingface"]
+    assert ids == ["gemini", "anthropic", "openai", "openrouter", "huggingface"]
     gemini = loader.find_provider("gemini")
     assert gemini.role == "model_provider"
     assert gemini.test.auth == "query:key"

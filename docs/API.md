@@ -350,8 +350,8 @@ saves to settings, returns `{"selection": {...}}`.
 Setup page on first run while it is `null`).
 
 `PUT` accepts a partial object with these keys only; unknown keys are rejected
-with HTTP 400. `wfo_source`: `off | vvgo | local` (default `local`; it only remembers the
-"Include WFO validation" checkbox, and `vvgo` does nothing yet). The response to `PUT` also
+with HTTP 400. `wfo_source`: `off | local` (default `local`; it only remembers the
+"Include WFO validation" checkbox). The response to `PUT` also
 carries `"warnings": []`, e.g. when `models_dir` is inside a synced folder.
 
 ### Prompts
@@ -488,7 +488,7 @@ A partial body is allowed. `ocr` holds at most 4 ids, no repeats.
 
 With no key saved: HTTP 200, `models_state: "no_key"`, no network call. A failed
 fetch gives `models_state: "error"` and `models_error`. Providers that are not
-model providers (vvgo, huggingface) are 400. Only the first page of a
+model providers (huggingface) are 400. Only the first page of a
 provider's list is read.
 
 ### Keys
@@ -1355,3 +1355,25 @@ Without an exact match, `WFO_candidate_names` is a list of up to 10 names and
 `WFO_best_match` is the first. An exact match also carries
 `"_ranked_candidates": []`, as the server's answer does. `WFO_info` is saved in
 each result's JSON file; the spreadsheet holds the parsed record only.
+
+## 19. OpenAI with your own key (`api:openai:<model>`)
+
+Code: `vvl/engines/direct.py` (registered for provider kind `openai_compat`), tests in
+`tests/test_direct_engine.py`.
+
+- Model list: `GET {base_url}/models` with the saved key, fetched by
+  `POST /v1/providers/openai/models/refresh`. OpenAI reports only a name, the date added,
+  and a retirement date. Names matching `models.hide` in `vvl/registry/providers.yaml`
+  (speech, image, embedding, moderation models, and dated copies) are left out of
+  `/v1/models`. There is no per-model table to maintain.
+- The entry in `/v1/models` `api.providers` is `runnable` once a key is saved.
+- Requests: `POST {base_url}/chat/completions`. The first request to a model sends the
+  chosen reasoning setting (`reasoning_effort`), the prompt's strict JSON schema, and
+  `max_completion_tokens`. When the service answers HTTP 400 naming one of those fields,
+  the request is sent again without it, and the outcome is remembered until the app closes.
+  Reasoning off tries `none`, `minimal`, `low`, then no field.
+- The per-step choices of `/v1/generation` (reasoning, strength, output length, image
+  detail) apply; a `thinking_level` on the request overrides them.
+- Cost: OpenAI reports no prices, so cost fields are 0 and token counts are filled.
+- At most 4 requests run at a time.
+- Not built yet: the Models-tab list, a concurrency setting, Gemini and Anthropic engines.

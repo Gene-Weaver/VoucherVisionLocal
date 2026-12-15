@@ -15,24 +15,18 @@ import math
 
 import requests
 
-from vvl.registry import loader
 
 logger = logging.getLogger(__name__)
 
 # (connect, read). A cold VoucherVisionGO instance took ~4.7 s to answer in testing.
 ELEVATION_TIMEOUT_SECONDS = (3.05, 8.0)
 WFO_NOT_INSTALLED_REASON = "Download the World Flora Online database on the Setup page to use this."
-_FALLBACK_BASE_URL = "https://vouchervision-go-738307415303.us-central1.run.app"
+# The public elevation route. No account or key is involved.
+ELEVATION_BASE_URL = "https://vouchervision-go-738307415303.us-central1.run.app"
 
 
-def vvgo_base_url(providers_path=None) -> str:
-    try:
-        provider = loader.find_provider("vvgo", providers_path)
-        if provider is not None:
-            return provider.base_url
-    except loader.RegistryError:
-        pass
-    return _FALLBACK_BASE_URL
+def vvgo_base_url() -> str:
+    return ELEVATION_BASE_URL
 
 
 def _coordinate(value, low, high):

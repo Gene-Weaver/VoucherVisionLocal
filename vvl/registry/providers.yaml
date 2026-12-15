@@ -13,7 +13,6 @@
 #                   openrouter     OpenRouter (OpenAI-compatible, with a public model catalog)
 #                   gemini         Google Gemini native API
 #                   anthropic      Anthropic Messages API
-#                   vvgo           hosted VoucherVisionGO helper endpoints
 #                   huggingface    Hugging Face Hub (model downloads)
 #   purpose       one or two plain sentences shown on the card
 #   sends_images  true when specimen images leave this computer for this service
@@ -31,6 +30,8 @@
 #                   url, auth, extra_headers  (same meaning as in `test`)
 #                   id_path     where model ids live in the JSON response
 #                   strip_prefix  text removed from the front of each id
+#                   hide        regular expression; ids it matches are not offered
+#                               (kinds of model that cannot read a label, dated copies)
 #   enabled       false hides the provider until it is wired up
 #   brand_color   the company's brand color (#rrggbb); tints its group in the
 #                 model pickers
@@ -38,29 +39,6 @@
 version: 1
 
 providers:
-  - id: vvgo
-    label: VoucherVisionGO
-    role: enrichment
-    kind: vvgo
-    purpose: World Flora Online taxonomy and elevation lookups.
-    sends_images: false
-    optional: true
-    base_url: https://vouchervision-go-738307415303.us-central1.run.app
-    key_url: https://vouchervision-go-738307415303.us-central1.run.app/signup
-    docs_url: https://pypi.org/project/vouchervision-go-client/
-    fields:
-      - name: api_key
-        label: VoucherVisionGO API key
-        placeholder: Paste API key…
-    test:
-      method: GET
-      url: "{base_url}/auth-check"
-      auth: "header:X-API-Key"
-      ok_status: [200]
-    models:
-      source: none
-    enabled: true
-
   - id: gemini
     label: Google Gemini
     brand_color: '#4796E3'
@@ -125,7 +103,7 @@ providers:
     brand_color: '#10A37F'
     role: model_provider
     kind: openai_compat
-    purpose: ""
+    purpose: GPT models with your own OpenAI key.
     sends_images: true
     optional: true
     base_url: https://api.openai.com/v1
@@ -145,6 +123,7 @@ providers:
       url: "{base_url}/models"
       auth: bearer
       id_path: "data[].id"
+      hide: 'image|audio|tts|transcribe|realtime|whisper|embedding|moderation|live|search-api|-\d{4}-\d{2}-\d{2}$|-\d{4}$'
     enabled: true
 
   - id: openrouter

@@ -6,6 +6,8 @@ system checker), and API providers (with model lists fetched on request).
 
 from __future__ import annotations
 
+import re
+
 import logging
 
 from vvl.engines import (
@@ -19,6 +21,7 @@ from vvl.engines import (
 from vvl import openrouter
 from vvl.engines import local as local_engines
 from vvl.engines import mock
+from vvl.engines import direct as direct_engines
 from vvl.engines import openrouter as openrouter_engines
 from vvl.providers import ProviderState, cached_models
 from vvl.secrets.store import SecretStore
@@ -234,6 +237,14 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
         models_state, models_error, model_ids = "error", cache["error"], []
     else:
         models_state, models_error, model_ids = "loaded", None, list(cache.get("models") or [])
+    hide = re.compile(spec.models.hide) if spec.models.hide else None
+    if hide is not None:
+        model_ids = [m for m in model_ids if not hide.search(m)]
+    has_engine = spec.kind == direct_engines.KIND
+    if not has_engine:
+        reason = API_UNAVAILABLE_REASON
+    else:
+        reason = None if configured else direct_engines.no_key_reason(spec.label)
     return {
         "id": spec.id,
         "label": spec.label,
@@ -244,8 +255,8 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
         "models_state": models_state,
         "models_error": models_error,
         "models": [{"id": m, "model_id": f"api:{spec.id}:{m}", "label": m} for m in model_ids],
-        "runnable": False,
-        "unavailable_reason": API_UNAVAILABLE_REASON,
+        "runnable": has_engine and configured,
+        "unavailable_reason": reason,
     }
 
 

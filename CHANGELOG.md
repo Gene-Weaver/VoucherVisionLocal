@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1023] - 2026-12-14
+
+- **OpenAI with your own key**: Models from OpenAI can now run with an OpenAI key saved on the Keys tab. The list of models comes from OpenAI itself, so new models appear without an app update.
+- **VoucherVisionGO key removed**: The app no longer asks for a VoucherVisionGO key. Elevation lookups still work and need no key.
+
 ## [0.3.1022] - 2026-12-14
 
 - **GPU meters recover**: The GPU meters in the header no longer stay blank for the rest of a session when the NVIDIA tool fails to answer during a hardware check, for example while a large model loads. The app now matches each card by its PCI address and checks the hardware again on its own.

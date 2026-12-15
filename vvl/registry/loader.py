@@ -88,6 +88,9 @@ class ModelsSpec(_Model):
     extra_headers: dict[str, str] = Field(default_factory=dict)
     id_path: str | None = None
     strip_prefix: str = ""
+    # Regular expression; model ids it matches are left out of the pickers
+    # (speech, image, and embedding models, and dated copies of a model).
+    hide: str = ""
 
     @model_validator(mode="after")
     def _complete(self):
@@ -105,7 +108,7 @@ class ProviderSpec(_Model):
     id: str = Field(pattern=ID_PATTERN)
     label: str
     role: Literal["model_provider", "enrichment", "downloads"]
-    kind: Literal["openai_compat", "openrouter", "gemini", "anthropic", "vvgo", "huggingface"]
+    kind: Literal["openai_compat", "openrouter", "gemini", "anthropic", "huggingface"]
     purpose: str = ""
     sends_images: bool
     optional: bool = True

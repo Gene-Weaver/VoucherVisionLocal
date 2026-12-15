@@ -33,21 +33,21 @@ def test_defaults_without_file(client, auth, vvl_env):
 def test_partial_update_merges(client, auth, vvl_env, tmp_path):
     models_dir = str(tmp_path / "models_here")
     response = client.put("/v1/settings", headers=auth, json={
-        "models_dir": models_dir, "enrichment": {"wfo_source": "vvgo"}, "ui": {"theme": "light"},
+        "models_dir": models_dir, "enrichment": {"wfo_source": "off"}, "ui": {"theme": "light"},
     })
     assert response.status_code == 200
     body = response.get_json()
     assert body["models_dir"] == models_dir
-    assert body["enrichment"] == {"elevation": True, "wfo_source": "vvgo"}
+    assert body["enrichment"] == {"elevation": True, "wfo_source": "off"}
     assert body["ui"] == {"theme": "light"}
     assert isinstance(body["warnings"], list)
     assert any(w["code"] == "MODELS_DIR_MISSING" for w in body["warnings"])
 
     body = client.put("/v1/settings", headers=auth, json={"enrichment": {"elevation": False}}).get_json()
-    assert body["enrichment"] == {"elevation": False, "wfo_source": "vvgo"}
+    assert body["enrichment"] == {"elevation": False, "wfo_source": "off"}
     assert body["models_dir"] == models_dir
     stored = yaml.safe_load(vvl_env["VVL_SETTINGS_PATH"].read_text(encoding="utf-8"))
-    assert stored["enrichment"] == {"wfo_source": "vvgo", "elevation": False}
+    assert stored["enrichment"] == {"wfo_source": "off", "elevation": False}
     assert client.get("/v1/settings", headers=auth).get_json()["ui"]["theme"] == "light"
 
 
@@ -126,7 +126,7 @@ def test_selection_route(client, auth):
     assert client.get("/v1/settings", headers=auth).get_json()["selection"]["parse"] == "local:qwen3-vl-2b-q8"
     # An API model id is accepted when its provider exists and no list has been fetched.
     assert client.put("/v1/selection", headers=auth, json={"parse": "api:gemini:gemini-3.1-flash-lite"}).status_code == 200
-    bad = client.put("/v1/selection", headers=auth, json={"ocr": ["api:vvgo:anything"]})
+    bad = client.put("/v1/selection", headers=auth, json={"ocr": ["api:huggingface:anything"]})
     assert bad.status_code == 400
     assert client.put("/v1/selection", headers=auth, json={"ocr": "demo:mock", "extra": 1}).status_code == 400
 
