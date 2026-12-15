@@ -771,7 +771,8 @@ section + section > .section-title, section + section > .section-head { margin-t
 .family-card.is-planned { border-style: dashed; }
 .family-meta { color: var(--muted); font-size: 0.9rem; }
 .family-summary { margin: 6px 0 10px; }
-.build-table td:last-child, .build-table th:last-child { text-align: right; }
+.build-table .build-action { width: 1%; white-space: nowrap; vertical-align: top; }
+.build-table .build-action .row-actions { justify-content: flex-start; flex-wrap: nowrap; }
 .fit-detail { font-size: 0.82rem; color: var(--muted); }
 .planned-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .planned-grid .card { margin: 0; }

@@ -21,10 +21,11 @@ import { describeUpdate, installUpdate, onUpdate } from '../updates.js';
 
 const CHOICES = [
     {
-        id: 'openrouter', icons: ['cloud'], title: 'OpenRouter',
-        text: 'Cloud models.',
-        facts: ['Pay per use', 'No downloads'],
-        tip: 'Images are sent to the model provider using your OpenRouter key.',
+        // The stored value stays 'openrouter' (settings `setup.usage`); the card covers every cloud provider.
+        id: 'openrouter', icons: ['cloud'], title: 'Cloud',
+        text: 'Run models using APIs',
+        facts: ['OpenRouter', 'Gemini', 'OpenAI', 'Anthropic'],
+        tip: 'Images are sent to the model provider using your own key.',
     },
     {
         id: 'local', icons: ['computer'], title: 'Local',

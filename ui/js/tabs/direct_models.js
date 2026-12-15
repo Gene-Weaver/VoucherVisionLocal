@@ -121,7 +121,7 @@ export function mountDirectModels(host) {
                 el('td', { class: 'nowrap' }, el('button', {
                     type: 'button', class: `org-add${m.in_pickers ? ' is-added' : ''}`,
                     onclick: () => change(p, m.in_pickers ? { remove: [m.id] } : { add: [m.id] }),
-                }, m.in_pickers ? 'Added ✓' : 'Add')),
+                }, m.in_pickers ? '✓ Added' : '+ Add')),
                 el('td', null, el('span', { class: 'dm-name' }, m.id)),
                 el('td', { class: 'nowrap org-sub' }, monthYear(m.added) || '—'),
                 el('td', { class: 'nowrap' }, tags(m)),

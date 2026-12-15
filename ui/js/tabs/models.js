@@ -221,13 +221,15 @@ export async function mount(panel) {
         const action = el('td', { class: 'build-action' });
         const progressCell = el('td', { colspan: '6' });
         const progressRow = el('tr', { class: 'build-detail-row', hidden: true }, progressCell);
+        // The action comes first, like the Add buttons of the OpenRouter and Direct tabs.
         const main = el('tr', { class: build.recommended ? 'is-recommended' : null },
+            action,
             el('th', { scope: 'row', class: 'build-name' }, el('strong', null, build.label),
                 build.recommended ? el('div', { class: 'recommended-mark' }, icon('star', { size: 13 }), 'Recommended') : null),
             el('td', null, fmtBytes(build.total_size_bytes)),
             el('td', null, build.quant || '—'),
             el('td', null, badge(fit.label || 'Unknown', FIT_KIND[fit.verdict] || 'neutral'), infoTip(fit.detail)),
-            status, action);
+            status);
         const row = { build, key: null, status, action, progressRow, progressCell, view: null };
         rows.set(build.id, row);
         renderRow(row);
@@ -243,7 +245,7 @@ export async function mount(panel) {
                 family.homepage ? externalLink('Details', family.homepage) : null),
             (family.builds || []).length
                 ? el('div', { class: 'table-wrap' }, el('table', { class: 'data build-table' },
-                    el('thead', null, el('tr', null, ['Model', 'Size', 'Format', 'Fit', 'Status', ''].map((t) => el('th', { scope: 'col' }, t || el('span', { class: 'visually-hidden' }, 'Actions'))))),
+                    el('thead', null, el('tr', null, ['', 'Model', 'Size', 'Format', 'Fit', 'Status'].map((t) => el('th', { scope: 'col' }, t || el('span', { class: 'visually-hidden' }, 'Actions'))))),
                     el('tbody', null, family.builds.map(buildRows))))
                 : el('p', { class: 'help-text' }, 'No builds listed.'));
     }

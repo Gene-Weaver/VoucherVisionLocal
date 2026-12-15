@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1026] - 2026-12-14
+
+- **Setup page**: The first choice is now **Cloud** (run models using APIs: OpenRouter, Gemini, OpenAI, Anthropic).
+- **Models tab**: The Download button for local models moved to the left of each row, matching the Add buttons of the OpenRouter and Direct tabs.
+
 ## [0.3.1025] - 2026-12-14
 
 - **Faster OpenAI batches**: OpenAI models now run up to 32 requests at a time (it was 4). A **Parallel** control on the OpenAI card of the Models tab changes it, and batches on the VVL tab follow it.
