@@ -53,6 +53,11 @@ def vvl_env(tmp_path, monkeypatch):
     from vvl.engines import gemini as gemini_engine
 
     gemini_engine.forget()
+    from vvl import google_auth
+
+    google_auth.forget_tokens()
+    # Never a Google sign-in that happens to be on the test machine.
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
     return {key: Path(value) for key, value in env.items()}
 
 

@@ -96,15 +96,79 @@ def _looks_like_bad_key(response: requests.Response) -> bool:
     return "API_KEY_INVALID" in text or "API KEY NOT VALID" in text
 
 
+def _vertex_sign_in(spec: ProviderSpec, store: SecretStore) -> tuple[str, dict]:
+    """(access token, extra headers) for Vertex AI: from the saved service account key
+    when there is one, else from the Google sign-in. Raises ServiceAccountError."""
+    from vvl import google_auth
+
+    credentials = google_auth.credentials(store.get_value(spec.id, "service_account_key"))
+    extra = {}
+    if google_auth.is_person(credentials):
+        # A person's sign-in belongs to no project: say which project the call counts against.
+        extra["x-goog-user-project"] = store.get_value(spec.id, "project_id") or ""
+    return google_auth.access_token(credentials), extra
+
+
+def _vertex_key_test(spec: ProviderSpec, store: SecretStore, result: dict, timeout: float) -> None:
+    """Sign in with the service account, then ask the saved project for one model."""
+    from vvl import google_auth
+
+    project = store.get_value(spec.id, "project_id")
+    if not project:
+        result.update(status="not_configured", message="Save the Google Cloud project ID first.")
+        return
+    try:
+        token, extra = _vertex_sign_in(spec, store)
+    except google_auth.ServiceAccountError as exc:
+        result.update(status="invalid_key", message=str(exc))
+        return
+    url = f"{spec.base_url}/projects/{project}/locations/global/publishers/google/models/gemini-2.5-flash:countTokens"
+    try:
+        response = requests.post(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json", **extra},
+                                 json={"contents": [{"role": "user", "parts": [{"text": "hello"}]}]},
+                                 timeout=timeout, allow_redirects=False)
+    except (requests.ConnectionError, requests.Timeout):
+        result.update(status="network_error", message=TEST_MESSAGES["network_error"])
+        return
+    except requests.RequestException:
+        result.update(status="error", message=TEST_MESSAGES["error"])
+        return
+    code = response.status_code
+    result["http_status"] = code
+    try:
+        text = str(((response.json() or {}).get("error") or {}).get("message") or "").lower()
+    except ValueError:
+        text = ""
+    response.close()
+    if code in (200, 404):
+        # 404: the sign-in and the project worked; only this probe model is not offered.
+        result.update(ok=True, status="ok", message="Signed in. Calls will be billed to this project.")
+    elif code == 403 and "billing" in text:
+        result.update(status="invalid_key", message="Billing is not enabled on this Google Cloud project.")
+    elif code == 403 and ("has not been used" in text or "disabled" in text or "not enabled" in text):
+        result.update(status="invalid_key", message="The Vertex AI API is not enabled on this Google Cloud project.")
+    elif code in (401, 403):
+        result.update(status="invalid_key", message="Google refused the call. Check the project ID, and that the "
+                                                    "signed-in account has the Vertex AI User role on this project.")
+    else:
+        result.update(status="error", message=f"The service answered with HTTP {code}.")
+
+
 def run_key_test(spec: ProviderSpec, store: SecretStore, state: ProviderState,
                  timeout: float = KEY_TEST_TIMEOUT_SECONDS) -> dict:
     """Run the registry `test` request with the saved key. Never echoes key or body."""
     result = {"ok": False, "status": "error", "http_status": None, "message": "", "tested_at": utc_now_iso()}
+    if spec.kind == "vertex":
+        _vertex_key_test(spec, store, result, timeout)
+        logger.info("Key test for %s: %s (HTTP %s).", spec.id, result["status"], result["http_status"])
+        with state.lock:
+            state.last_tests[spec.id] = dict(result)
+        return result
     if spec.test is None:
         result["message"] = "This service has no key test."
         return result
     secret = _primary_secret(spec, store)
-    if not store.is_configured(spec.id, spec.field_names()) or not secret:
+    if not store.is_configured(spec.id, spec.required_field_names()) or not secret:
         result.update(status="not_configured", message=TEST_MESSAGES["not_configured"])
     else:
         try:
@@ -206,17 +270,30 @@ def refresh_models(spec: ProviderSpec, store: SecretStore, state: ProviderState,
     if spec.models.source != "list_endpoint":
         return
     secret = _primary_secret(spec, store)
-    if not store.is_configured(spec.id, spec.field_names()) or not secret:
+    if not store.is_configured(spec.id, spec.required_field_names()) or not secret:
         with state.lock:
             state.models.pop(spec.id, None)
         return
     error = None
     ids: list[str] | None = None
     details: dict[str, dict] = {}
+    if spec.kind == "vertex":
+        # The list is read with an access token for the service account, not a key.
+        from vvl import google_auth
+
+        try:
+            secret, vertex_extra = _vertex_sign_in(spec, store)
+        except google_auth.ServiceAccountError as exc:
+            with state.lock:
+                state.models[spec.id] = {"models": None, "error": str(exc), "details": {}}
+            return
     try:
+        extra = dict(spec.models.extra_headers or {})
+        if spec.kind == "vertex":
+            extra.update(vertex_extra)
         list_spec = RequestSpec(
             method="GET", url=spec.models.url, auth=spec.models.auth,
-            extra_headers=dict(spec.models.extra_headers or {}), ok_status=[200],
+            extra_headers=extra, ok_status=[200],
         )
         response = _send(list_spec, spec.base_url, secret, timeout)
         if response.status_code == 200:
@@ -270,7 +347,9 @@ def provider_object(spec: ProviderSpec, store: SecretStore, state: ProviderState
             "label": f.label,
             "placeholder": f.placeholder,
             "saved": st["saved"],
-            "masked": st["masked"],
+            "masked": (store.get_value(spec.id, f.name) if st["saved"] else None) if not f.secret else st["masked"],
+            "secret": f.secret,
+            "optional": f.optional,
         })
     with state.lock:
         last_test = state.last_tests.get(spec.id)
@@ -285,6 +364,6 @@ def provider_object(spec: ProviderSpec, store: SecretStore, state: ProviderState
         "key_url": spec.key_url,
         "docs_url": spec.docs_url,
         "fields": fields,
-        "configured": all(f["saved"] for f in fields),
+        "configured": all(st_f["saved"] for st_f, f in zip(fields, spec.fields) if not f.optional),
         "last_test": dict(last_test) if last_test else None,
     }

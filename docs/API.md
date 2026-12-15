@@ -1514,3 +1514,106 @@ Google AI Studio key path; service accounts (Vertex AI) are not built yet.
 - Verified 2026-12-14 with `gemini-3.1-flash-lite` on one sheet (6.7 s, 37 fields; thinking
   level `low` and the JSON schema were accepted on the first request).
 
+## 23. Gemini on Vertex AI (`api:vertex:<model>`): sign in with Google, or a service account key
+
+Code: `vvl/google_signin.py` (the sign-in from the Keys tab), `vvl/google_auth.py` (tokens),
+`vvl/engines/vertex.py` (provider kind `vertex`), `vvl/api/google.py`, `_vertex_key_test` and
+the list sign-in in `vvl/providers.py`, `ui/js/google_signin.js`, tests in `tests/test_vertex.py`.
+User guide: `docs/guides/vertex_ai.md` (adapted from the VoucherVisionGO guide: signing in as
+yourself replaces "grant our service account and link the project"). The same steps are shown
+in the app (section 24).
+
+Credential `vertex` in PRIVATE.yaml:
+
+- `project_id` (required): the Google Cloud Project ID calls are billed to. Not a secret: `GET
+  /v1/providers` returns it unmasked, with `"secret": false`.
+- `service_account_key` (optional, `"optional": true`): a service account JSON key's contents
+  on one line, or the file's full path. When saved it is used instead of the Google sign-in.
+
+The provider is runnable when a project ID is saved and there is something to sign in with:
+the Google sign-in, or a saved key.
+
+### Signing in with Google from the app
+
+Google signs a person in to a desktop program only through the browser, and only for a
+program it knows. The app therefore drives Google's own command-line tool:
+
+1. **Tool.** `POST /v1/google/signin/install` downloads the Google Cloud CLI pinned in
+   `vvl/registry/google_cli.lock.yaml` (size and sha256 checked) into
+   `<VVL_HOME>/google/cli/<version>/` as a job of kind `google_cli_install`, and runs it on
+   the app's own Python. A `gcloud` on PATH is used when the app has no copy of its own.
+2. **Sign in.** `POST /v1/google/signin/start` runs `gcloud auth application-default login`
+   with scopes `openid`, `userinfo.email` and `cloud-platform`. The tool opens Google's page
+   in the browser and waits (ten minutes at most); the app reads the same address from the
+   tool's output and offers it as a link. On success the tool writes
+   `<VVL_HOME>/google/config/application_default_credentials.json`.
+3. **Tokens.** `vvl/google_auth.py` trades that file's refresh token at
+   `https://oauth2.googleapis.com/token` for one-hour access tokens, kept in memory.
+
+The tool's settings live in `<VVL_HOME>/google/config` (`CLOUDSDK_CONFIG`), apart from any
+gcloud settings of the person's own. Its usage reporting, prompts and update checks are off.
+
+`GET /v1/google/signin`:
+
+```json
+{"tool": {"installed": true, "source": "app", "version": "595.0.0", "can_download": true,
+          "download_bytes": 95783979, "job": null},
+ "signed_in": true, "from_app": true, "account": "person@example.org",
+ "login": {"state": "idle", "url": null, "message": null}}
+```
+
+`login.state` is `idle`, `waiting`, `done` or `error`. `source` is `app`, `system` or `null`.
+`from_app` is false for a sign-in named by `GOOGLE_APPLICATION_CREDENTIALS`. Also:
+`POST /v1/google/signin/cancel` and `POST /v1/google/signout` (deletes the file and asks
+Google to revoke it). All answer with the same object (`install` with `{"job": ...}`).
+
+### Requests
+
+The same generateContent shapes as section 22, sent to
+`{base_url}/projects/<project_id>/locations/global/publishers/google/models/<model>:generateContent`
+with `Authorization: Bearer <access token>`. With a person's sign-in the request also carries
+`x-goog-user-project: <project_id>`, since such a sign-in belongs to no project.
+
+- Key test (`POST /v1/keys/vertex/test`): signs in, then sends a free `countTokens` request to
+  the saved project. Messages name the cause: not signed in, Vertex AI API not enabled,
+  billing not enabled, or access missing.
+- Model list: `GET https://aiplatform.googleapis.com/v1beta1/publishers/google/models`.
+
+### With a service account key instead
+
+A JWT (`iss` = the key's `client_email`, scope `cloud-platform`, one hour) is signed RS256
+with the key's private key using the standard library only, checked against the public half,
+and traded at the key's `token_uri` (Google's addresses only) for an access token.
+
+### What has been run
+
+On 2026-12-14, on Linux, with a real Google sign-in: the tool download and install through
+the app, a completed browser sign-in, the key test, the model list (38 publisher models, 17
+shown after `models.hide`), and one sheet on `gemini-3.1-flash-lite` (6.2 s, 37 fields;
+thinking level `low` and the JSON schema accepted on the first request). Findings:
+
+- The list endpoint refuses `pageSize` above 300 (HTTP 400), so the registry asks for 300.
+- With a person's sign-in the list needs `x-goog-user-project` (HTTP 403 without it);
+  `countTokens` on a project's own path works without it. The header is sent on every call.
+- The list is Google's catalog, not what a project may call: a listed model can still answer
+  404 "not found or your project does not have access" for a given project.
+
+Not yet run: a service account key against Google, and anything on macOS or Windows.
+
+## 24. The Keys tab
+
+`ui/js/tabs/keys.js`, `ui/js/key_guides.js`, `ui/js/google_signin.js`. Three panes (the layout
+of Step 4, Input):
+
+- **Rail**: one entry per credential in `GET /v1/providers`, grouped by role, each with a mark:
+  a green check when the credential is saved and its last test passed, an orange dot when it is
+  saved and the last test did not pass, a gray dot when it is not saved. A saved credential with no test result in
+  this run of the app is tested once when the tab opens (`POST /v1/keys/<id>/test`; these
+  requests are free), and again after it is saved or a Google sign-in changes.
+- **Form**: the selected credential's fields with Save, Test and Remove. Google Vertex AI also
+  has the Sign in box (section 23); optional fields sit under a fold.
+- **Instructions**: the steps of `KEY_GUIDES[<provider id>]`, one at a time with Back / Next.
+  Each step says whether it is done on the web or in the app, and may have a link and a
+  screenshot from `ui/img/guides/` (a missing image is left out; click to enlarge).
+
+Each field of `GET /v1/providers` carries `secret` and `optional`.

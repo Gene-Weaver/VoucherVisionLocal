@@ -25,6 +25,7 @@ from vvl.engines import anthropic as anthropic_engines
 from vvl.engines import direct as direct_engines
 from vvl.engines import gemini as gemini_engines
 from vvl.engines import openrouter as openrouter_engines
+from vvl.engines import vertex as vertex_engines
 from vvl.providers import ProviderState, cached_models
 from vvl.secrets.store import SecretStore
 
@@ -238,7 +239,7 @@ def _local_section(local_models, report, runtime=None, models_dir=None) -> tuple
 
 def openrouter_entry(spec, store: SecretStore, settings: dict | None) -> dict:
     """OpenRouter's entry of /v1/models `api.providers`: the models added from the gallery."""
-    configured = store.is_configured(spec.id, spec.field_names())
+    configured = store.is_configured(spec.id, spec.required_field_names())
     block = openrouter.settings_block(settings)
     reason = None if configured else openrouter_engines.REASON_NO_KEY
     models = []
@@ -270,15 +271,15 @@ def openrouter_entry(spec, store: SecretStore, settings: dict | None) -> dict:
 
 
 # Provider kinds that run with the user's own key (the "Direct" tab of the Models tab).
-DIRECT_KINDS = (direct_engines.KIND, anthropic_engines.KIND, gemini_engines.KIND)
+DIRECT_KINDS = (direct_engines.KIND, anthropic_engines.KIND, gemini_engines.KIND, vertex_engines.KIND)
 
 
 def _direct_abilities(spec, name: str) -> dict:
     """What the provider itself reports about a model; None where it reports nothing."""
-    if spec.kind == gemini_engines.KIND:
-        # Google's list says only whether a model thinks.
+    if spec.kind in (gemini_engines.KIND, vertex_engines.KIND):
+        # Google's list says only whether a model thinks (the Vertex list does not even say that).
         item = gemini_engines.known(name)
-        levels = list(gemini_engines.thinking_levels(item)) if item is not None else None
+        levels = list(gemini_engines.thinking_levels(item)) if (item is not None or spec.kind == vertex_engines.KIND) else None
         return {"vision": None, "structured_output": None, "thinking_levels": levels}
     item = anthropic_engines.known(name) if spec.kind == anthropic_engines.KIND else None
     if item is None:
@@ -292,7 +293,11 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
     """One entry of /v1/models `api.providers` (also the refresh route's answer)."""
     if spec.kind == "openrouter":
         return openrouter_entry(spec, store, settings)
-    configured = store.is_configured(spec.id, spec.field_names())
+    configured = store.is_configured(spec.id, spec.required_field_names())
+    if spec.kind == vertex_engines.KIND:
+        # A project ID alone is not enough: it also needs a sign-in (or a saved key).
+        configured = vertex_engines.ready(store.get_value(spec.id, vertex_engines.PROJECT_FIELD),
+                                          store.get_value(spec.id, vertex_engines.KEY_FIELD))
     cache = cached_models(spec, state)
     if not configured:
         models_state, models_error, model_ids = "no_key", None, []
@@ -309,7 +314,8 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
     if not has_engine:
         reason = API_UNAVAILABLE_REASON
     else:
-        reason = None if configured else direct_engines.no_key_reason(spec.label)
+        reason = None if configured else (vertex_engines.REASON_NOT_SET if spec.kind == vertex_engines.KIND
+                                          else direct_engines.no_key_reason(spec.label))
     entry_models = [{"id": m, "model_id": f"api:{spec.id}:{m}", "label": m} for m in model_ids]
     available = None
     if has_engine:

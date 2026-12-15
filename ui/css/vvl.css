@@ -1760,3 +1760,75 @@ table.dm-table th:last-child, table.dm-table td:last-child { padding-right: 14px
 .mf-place-title { font-weight: 600; font-size: 0.9rem; margin-bottom: 4px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .mf-place-path { font-family: var(--mono); font-size: 0.78rem; font-weight: 400; color: var(--faint); overflow-wrap: anywhere; }
 .dm-name.dm-id { font-weight: 400; font-size: 0.78rem; color: var(--faint); }
+
+/* ------------------------------------------------------ Keys: Google sign-in (Vertex AI) */
+.gs-box { border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-sunken); padding: 10px 12px; margin: 10px 0; }
+.gs-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.92rem; margin-bottom: 8px; }
+.gs-step { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; }
+.gs-step + .gs-step { border-top: 1px solid var(--border-soft); }
+.gs-num { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 0.78rem; font-weight: 600; border: 1px solid var(--border); color: var(--muted); background: var(--surface); }
+.gs-step.is-done .gs-num { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.gs-step.is-problem .gs-num { border-color: var(--danger); color: var(--danger); }
+.gs-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; align-items: flex-start; }
+.gs-title { font-weight: 600; font-size: 0.9rem; }
+.gs-note { font-size: 0.86rem; color: var(--muted); }
+.gs-note.gs-bad { color: var(--danger); }
+.key-optional { margin: 6px 0 4px; }
+.key-optional > summary { cursor: pointer; font-size: 0.86rem; color: var(--link); }
+
+/* ------------------------------------------------------ Keys tab: rail, form, step viewer */
+.keys-studio { display: grid; grid-template-columns: 210px minmax(300px, 400px) minmax(0, 1fr); border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); overflow: hidden; min-height: 540px; }
+.keys-rail { border-right: 1px solid var(--border-soft); padding: 10px 8px; background: var(--surface-sunken); }
+.keys-rail h4 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 12px 8px 4px; }
+.keys-rail h4:first-child { margin-top: 2px; }
+.keys-rail-btn { font: inherit; width: 100%; display: flex; gap: 9px; align-items: center; text-align: left; padding: 8px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.keys-rail-btn:hover { background: var(--surface); color: var(--text); }
+.keys-rail-btn:focus-visible { outline: none; box-shadow: var(--focus); }
+.keys-rail-btn.active { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--local-border); font-weight: 600; }
+.keys-rail-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The dot: green = saved and working, orange = saved but not working, gray = not used. */
+.keys-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--faint); }
+.keys-dot.is-ok { background: var(--local); }
+/* Saved and working: a green check, the same width as a dot's slot so the names stay lined up. */
+.keys-mark { width: 10px; height: 15px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; overflow: visible; }
+.keys-mark.is-ok { color: var(--local); }
+.keys-mark .icon { flex-shrink: 0; stroke-width: 3; }
+.keys-dot.is-warn { background: var(--remote); }
+.keys-dot.is-checking { background: transparent; border: 2px solid var(--faint); border-top-color: var(--muted); animation: spin 0.9s linear infinite; }
+.keys-center { padding: 16px; border-right: 1px solid var(--border-soft); min-width: 0; }
+.keys-form:focus { outline: none; }
+.keys-form .card-header { margin-bottom: 6px; }
+.keys-guide { display: flex; flex-direction: column; min-width: 0; }
+.keys-guide[hidden] { display: none; }
+.keys-guide-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border-soft); }
+.keys-step-num { flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 0.8rem; font-weight: 700; border: 1px solid var(--accent); color: var(--accent-strong); }
+.keys-step-title { font-weight: 600; }
+.keys-where { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; white-space: nowrap; }
+.keys-where.is-app { color: var(--local); border-color: var(--local-border); background: var(--local-soft); }
+.keys-where.is-web { color: var(--info); border-color: var(--info-border); background: var(--info-soft); }
+.keys-guide-body { padding: 14px; flex: 1; overflow: auto; }
+.keys-guide-body p { margin: 0 0 10px; line-height: 1.5; }
+.keys-guide-body code { font-family: var(--mono); font-size: 0.86em; background: var(--surface-sunken); padding: 0 4px; border-radius: 3px; }
+.keys-shot { display: block; max-width: 100%; border: 1px solid var(--border-soft); border-radius: 6px; cursor: zoom-in; }
+.keys-zoom { position: fixed; inset: 0; z-index: 200; background: rgba(0, 0, 0, 0.84); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }
+.keys-zoom img { max-width: 100%; max-height: 100%; border-radius: 6px; }
+.keys-guide-foot { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--border-soft); }
+.keys-pips { display: flex; gap: 5px; flex: 1; justify-content: center; flex-wrap: wrap; }
+.keys-pip { width: 22px; height: 6px; border-radius: 3px; border: 0; padding: 0; background: var(--border); cursor: pointer; }
+.keys-pip.on { background: var(--accent); }
+.keys-pip:focus-visible { outline: none; box-shadow: var(--focus); }
+.keys-count { font-size: 0.84rem; color: var(--muted); white-space: nowrap; }
+@media (max-width: 980px) { .keys-studio { grid-template-columns: 1fr; } .keys-rail, .keys-center { border-right: 0; border-bottom: 1px solid var(--border-soft); } }
+
+/* ------------------------------------------------------ Keys: two methods of signing in (Google Vertex AI) */
+.key-methods { margin: 12px 0 10px; }
+.key-methods-title { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 6px; }
+.key-method { border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-sunken); padding: 10px 12px; }
+.key-method-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; margin-bottom: 6px; }
+.key-method-tag { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700; color: var(--accent-strong); border: 1px solid var(--local-border); border-radius: 4px; padding: 0 6px; }
+.key-method-note { margin: 0 0 8px; font-size: 0.86rem; color: var(--muted); }
+.key-method .key-field { margin-bottom: 0; }
+.key-method .gs-box { border: 0; background: transparent; padding: 0; margin: 0; }
+.key-method .gs-head { display: none; }
+.key-method-or { display: flex; align-items: center; gap: 10px; margin: 8px 4px; color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.key-method-or::before, .key-method-or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }

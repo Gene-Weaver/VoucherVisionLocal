@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1030] - 2026-12-14
+
+- **Gemini through Vertex AI, billed to your own Google Cloud project**: The Keys tab has a new **Google Vertex AI** entry. Enter your Google Cloud project ID and **sign in with Google** from inside the app. The app downloads Google's sign-in tool for itself, so there is no key to copy and nothing to install by hand.
+- **Redesigned Keys tab**: Services are listed on the left with a status dot (green check: working, orange: saved but not working, gray: not used), the form is in the middle, and step-by-step instructions with screenshots are on the right.
+
 ## [0.3.1029] - 2026-12-14
 
 - **Gemini with your own key**: Gemini models can now run with a Google AI Studio key saved on the Keys tab. The **Direct** tab of the Models tab lists the models Google offers your key, with an estimated cost per 1,000 images. Reasoning strength and high image detail work for these models.

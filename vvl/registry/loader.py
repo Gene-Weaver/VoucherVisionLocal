@@ -59,6 +59,10 @@ class CredentialField(_Model):
     name: str = Field(pattern=FIELD_NAME_PATTERN)
     label: str
     placeholder: str = ""
+    # False for a value that is not a secret (a project ID): shown as typed, never masked.
+    secret: bool = True
+    # True for a field the credential works without.
+    optional: bool = False
 
 
 class RequestSpec(_Model):
@@ -117,7 +121,7 @@ class ProviderSpec(_Model):
     id: str = Field(pattern=ID_PATTERN)
     label: str
     role: Literal["model_provider", "enrichment", "downloads"]
-    kind: Literal["openai_compat", "openrouter", "gemini", "anthropic", "huggingface"]
+    kind: Literal["openai_compat", "openrouter", "gemini", "vertex", "anthropic", "huggingface"]
     purpose: str = ""
     sends_images: bool
     optional: bool = True
@@ -145,6 +149,10 @@ class ProviderSpec(_Model):
 
     def field_names(self) -> list[str]:
         return [f.name for f in self.fields]
+
+    def required_field_names(self) -> list[str]:
+        """The fields that must be saved for the credential to count as set."""
+        return [f.name for f in self.fields if not f.optional]
 
 
 class ProvidersFile(_Model):

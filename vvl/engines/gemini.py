@@ -140,6 +140,7 @@ def _refused(error: EngineError) -> str | None:
 
 class GeminiEngine:
     notice = None
+    service = SERVICE
 
     def __init__(self, ref: ModelRef, *, api_key: str, base_url: str, settings: dict | None, item: dict | None,
                  client=None, sleep=time.sleep, limiter=None, price: dict | None = None):
@@ -164,10 +165,14 @@ class GeminiEngine:
         error.upstream_status = status
         return error
 
+    def _target(self) -> tuple[str, dict]:
+        """(address, sign-in headers) for one request. The key goes in a header, never
+        in the address, so it cannot end up in a log."""
+        return f"{self._base_url}/models/{self.name}:generateContent", {"x-goog-api-key": self._api_key}
+
     def _post(self, body: dict) -> dict:
-        # The key goes in a header, never in the address, so it cannot end up in a log.
-        headers = {"Content-Type": "application/json", "Accept": "application/json", "x-goog-api-key": self._api_key}
-        url = f"{self._base_url}/models/{self.name}:generateContent"
+        url, auth = self._target()
+        headers = {"Content-Type": "application/json", "Accept": "application/json", **auth}
         timeout = httpx.Timeout(TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
         client = self._client or _get_shared_client()
         attempt = 0
@@ -175,19 +180,19 @@ class GeminiEngine:
             try:
                 response = client.post(url, json=body, headers=headers, timeout=timeout)
             except httpx.ReadTimeout:
-                raise self._error(f"{SERVICE} did not answer within {int(TIMEOUT_SECONDS)} seconds.") from None
+                raise self._error(f"{self.service} did not answer within {int(TIMEOUT_SECONDS)} seconds.") from None
             except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
                     httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
                 if attempt < MAX_RETRIES:
                     self._backoff(attempt, None)
                     attempt += 1
                     continue
-                raise self._error(f"Could not reach {SERVICE} ({type(exc).__name__}).") from None
+                raise self._error(f"Could not reach {self.service} ({type(exc).__name__}).") from None
             except httpx.HTTPError as exc:
-                raise self._error(f"The request to {SERVICE} failed ({type(exc).__name__}).") from None
+                raise self._error(f"The request to {self.service} failed ({type(exc).__name__}).") from None
             status = response.status_code
             if status in RETRY_STATUS and attempt < MAX_RETRIES:
-                logger.info("%s answered HTTP %s for %s; trying again (attempt %d).", SERVICE, status, self.name, attempt + 1)
+                logger.info("%s answered HTTP %s for %s; trying again (attempt %d).", self.service, status, self.name, attempt + 1)
                 self._backoff(attempt, response)
                 attempt += 1
                 continue
@@ -198,10 +203,10 @@ class GeminiEngine:
             if status != 200:
                 inner = (data or {}).get("error") if isinstance(data, dict) else None
                 detail = inner.get("message") if isinstance(inner, dict) else None
-                text = f"{SERVICE} answered HTTP {status}" + (f": {str(detail)[:300]}" if detail else "")
+                text = f"{self.service} answered HTTP {status}" + (f": {str(detail)[:300]}" if detail else "")
                 raise self._error(text + ".", status)
             if not isinstance(data, dict):
-                raise self._error(f"{SERVICE} sent a reply that could not be read.")
+                raise self._error(f"{self.service} sent a reply that could not be read.")
             return data
 
     def _backoff(self, attempt: int, response) -> None:
@@ -237,19 +242,22 @@ class GeminiEngine:
         text = str(error).lower()
         message, code = None, error.code
         if status in (401, 403) or (status == 400 and "api key" in text):
-            message, code = f"{SERVICE} rejected the saved key. Check it on the Keys tab.", "UPSTREAM_AUTH_FAILED"
+            message, code = self._denied(status, text), "UPSTREAM_AUTH_FAILED"
         elif status == 429:
-            message, code = (f"{SERVICE} is limiting this account (rate limit or quota). Lower Parallel on the Models tab, "
+            message, code = (f"{self.service} is limiting this account (rate limit or quota). Lower Parallel on the Models tab, "
                              "or wait a minute."), "UPSTREAM_QUOTA_EXHAUSTED"
         elif status == 503:
-            message = f"{SERVICE} is overloaded right now. Try again in a minute."
+            message = f"{self.service} is overloaded right now. Try again in a minute."
         elif status == 404:
-            message = f"This {SERVICE} key cannot use the model {self.name}."
+            message = f"This {self.service} key cannot use the model {self.name}."
         if not message:
             return error
         friendly = EngineError(message, code=code, status=error.status)
         friendly.upstream_status = status
         return friendly
+
+    def _denied(self, status: int, text: str) -> str:
+        return f"{self.service} rejected the saved key. Check it on the Keys tab."
 
     def _run(self, step: str, parts: list, thinking_level: str, max_output_tokens: int, schema: dict | None):
         level, limit, high_detail = self._wanted(step, thinking_level)
@@ -277,7 +285,7 @@ class GeminiEngine:
                 except EngineError as error:
                     last = error
                     what = _refused(error)
-                    logger.info("%s refused a request for %s (HTTP %s, field: %s).", SERVICE, self.name,
+                    logger.info("%s refused a request for %s (HTTP %s, field: %s).", self.service, self.name,
                                 getattr(error, "upstream_status", None), what)
                     if what == "thinking" and think_at < len(thinking) - 1:
                         think_at += 1

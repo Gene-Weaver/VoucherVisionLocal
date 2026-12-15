@@ -1,0 +1,21 @@
+# Google's command-line tool (the Google Cloud CLI), used only to sign in to
+# Google for Vertex AI (vvl/google_signin.py). Pinned to one version, with the
+# size and sha256 of each download, measured 2026-12-14 from dl.google.com.
+# The tool runs on the app's own Python, so the copies without a bundled Python
+# are enough.
+version: 1
+cli_version: "595.0.0"
+base_url: https://dl.google.com/dl/cloudsdk/channels/rapid/downloads
+assets:
+  linux-x86_64:
+    file: google-cloud-cli-595.0.0-linux-x86_64.tar.gz
+    size_bytes: 95783979
+    sha256: 74261a128caf8741c2b6aefff463cc452d2d39c0ece612b8d105a50526853134
+  darwin-arm:
+    file: google-cloud-cli-595.0.0-darwin-arm.tar.gz
+    size_bytes: 55386147
+    sha256: f78bca4bd1223f6ad86294f240e62c69744bf3ef6e81d445113d07d709b8f908
+  windows-x86_64:
+    file: google-cloud-cli-595.0.0-windows-x86_64.zip
+    size_bytes: 107077943
+    sha256: 1e01afa1a85cb6da45faa6625cd218dd6de1e2a34509e52e536c431eef144f2f

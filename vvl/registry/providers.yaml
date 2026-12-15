@@ -11,7 +11,8 @@
 #   kind          how the service is called:
 #                   openai_compat  POST {base_url}/chat/completions, Bearer key
 #                   openrouter     OpenRouter (OpenAI-compatible, with a public model catalog)
-#                   gemini         Google Gemini native API
+#                   gemini         Google Gemini native API (Google AI Studio key)
+#                   vertex         Gemini on Google Vertex AI (your own service account)
 #                   anthropic      Anthropic Messages API
 #                   huggingface    Hugging Face Hub (model downloads)
 #   purpose       one or two plain sentences shown on the card
@@ -72,6 +73,38 @@ providers:
       label_key: displayName
       price_prefix: "google/"
       hide: 'image|audio|tts|transcribe|live|embedding|aqa|imagen|veo|lyria|nano-banana|genie|omni|robotics|computer-use|antigravity|deep-research|-\d{2}-\d{4}$|-\d{3}$|-latest$'
+    enabled: true
+
+  - id: vertex
+    label: Google Vertex AI
+    brand_color: '#4796E3'
+    role: model_provider
+    kind: vertex
+    purpose: Gemini billed to your own Google Cloud project. Sign in with Google below.
+    sends_images: true
+    optional: true
+    base_url: https://aiplatform.googleapis.com/v1
+    key_url: https://console.cloud.google.com
+    docs_url: https://github.com/Gene-Weaver/VoucherVisionLocal/blob/main/docs/guides/vertex_ai.md
+    fields:
+      - name: project_id
+        label: Google Cloud project ID
+        placeholder: my-project-id
+        secret: false
+      - name: service_account_key
+        label: Service account key (optional; instead of signing in)
+        placeholder: '/path/to/key.json  or the key file''s contents'
+        optional: true
+    # The key test and the model list sign in with the service account
+    # (vvl/google_auth.py), so they are handled in vvl/providers.py.
+    models:
+      source: list_endpoint
+      url: "https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=300"
+      auth: bearer
+      id_path: "publisherModels[].name"
+      strip_prefix: "publishers/google/models/"
+      price_prefix: "google/"
+      hide: 'image|audio|tts|transcribe|live|embedding|aqa|imagen|veo|lyria|nano-banana|genie|omni|robotics|computer-use|antigravity|deep-research|bison|gecko|chirp|medlm|code-|text-|multimodal|-\d{2}-\d{4}$|-\d{3}$|-latest$'
     enabled: true
 
   - id: anthropic

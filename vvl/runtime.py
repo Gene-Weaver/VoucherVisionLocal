@@ -88,6 +88,14 @@ class Runtime:
             lock=lambda: load_wfo_lock(self.config.get("VVL_WFO_LOCK_PATH")),
             hf_base_url=self.config.get("VVL_HF_BASE_URL"),
         )
+        # Signing in to Google from the Keys tab, for Gemini on Vertex AI.
+        from vvl.google_signin import GoogleSignIn, load_lock as load_google_cli_lock
+
+        self.google = GoogleSignIn(
+            self.jobs,
+            lock=lambda: load_google_cli_lock(self.config.get("VVL_GOOGLE_CLI_LOCK_PATH")),
+            base_url=self.config.get("VVL_GOOGLE_CLI_BASE_URL"),
+        )
         from vvl.llama.pool import EnginePool
 
         # `supervisor` is the engine pool: it has the single supervisor's interface
@@ -98,6 +106,7 @@ class Runtime:
         self._shut_down = False
         self._before_shutdown: list[Callable[[], None]] = []
         self._after_shutdown: list[Callable[[], None]] = []
+        self._before_shutdown.append(self.google.shutdown)      # a sign-in left waiting on the browser
 
     # -- live configuration ------------------------------------------------
 

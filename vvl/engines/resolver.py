@@ -25,6 +25,7 @@ from vvl.engines import gemini as gemini_engines
 from vvl.engines import local as local_engines
 from vvl.engines import mock
 from vvl.engines import openrouter as openrouter_engines
+from vvl.engines import vertex as vertex_engines
 from vvl.engines.base import Engine, ModelIdError, ModelNotAvailable, ModelRef, ResolveContext
 
 DEMO_MODEL_ID = mock.MODEL_ID
@@ -46,6 +47,7 @@ _factories: dict[tuple[str, str | None], Factory] = {
     ("api", direct_engines.KIND): direct_engines.create,
     ("api", anthropic_engines.KIND): anthropic_engines.create,
     ("api", gemini_engines.KIND): gemini_engines.create,
+    ("api", vertex_engines.KIND): vertex_engines.create,
 }
 _checks: dict[tuple[str, str | None], Check] = {
     ("local", None): local_engines.availability,
@@ -53,6 +55,7 @@ _checks: dict[tuple[str, str | None], Check] = {
     ("api", direct_engines.KIND): direct_engines.availability,
     ("api", anthropic_engines.KIND): anthropic_engines.availability,
     ("api", gemini_engines.KIND): gemini_engines.availability,
+    ("api", vertex_engines.KIND): vertex_engines.availability,
 }
 _factories_lock = threading.Lock()
 

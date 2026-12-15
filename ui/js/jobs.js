@@ -172,7 +172,7 @@ export function mountIndicator(host) {
         el('span', { class: 'spinner spinner-small', 'aria-hidden': 'true' }), text);
     let current = null;
     button.addEventListener('click', () => {
-        if (current) gotoTab({ engine_install: 'engine', detector_download: 'setup', detector_gpu_download: 'setup', wfo_download: 'setup' }[current.kind] || 'models');
+        if (current) gotoTab({ engine_install: 'engine', detector_download: 'setup', detector_gpu_download: 'setup', wfo_download: 'setup', google_cli_install: 'keys' }[current.kind] || 'models');
     });
     replace(host, button);
     const render = () => {

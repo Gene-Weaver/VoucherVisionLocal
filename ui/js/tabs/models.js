@@ -384,7 +384,7 @@ export async function mount(panel) {
                 load({ quiet: true });
             }
             // A link to a provider (e.g. from the Keys tab) opens that provider's tab.
-            if (target) showTab(target === 'local' ? 'local' : (['direct', 'openai', 'anthropic', 'gemini'].includes(target) ? 'direct' : 'remote'));
+            if (target) showTab(target === 'local' ? 'local' : (['direct', 'openai', 'anthropic', 'gemini', 'vertex'].includes(target) ? 'direct' : 'remote'));
             else if (activeTab === 'direct') direct.load({ quiet: true });
         },
     };

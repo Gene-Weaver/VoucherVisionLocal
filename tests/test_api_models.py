@@ -77,7 +77,7 @@ def test_models_shape(client, auth, no_system):
     assert any(f["status"] == "planned" and f["builds"] == [] for f in families)
 
     api_ids = [p["id"] for p in body["api"]["providers"]]
-    assert api_ids == ["gemini", "anthropic", "openai", "openrouter"]  # model providers only
+    assert api_ids == ["gemini", "vertex", "anthropic", "openai", "openrouter"]  # model providers only
     gemini = body["api"]["providers"][0]
     assert gemini["configured"] is False
     assert gemini["models_state"] == "no_key"

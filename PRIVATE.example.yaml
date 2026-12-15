@@ -17,6 +17,18 @@ credentials:
   gemini:
     api_key: ""
 
+  # Google Vertex AI: Gemini billed to your own Google Cloud project.
+  # Setup guide: docs/guides/vertex_ai.md
+  #   project_id   the Project ID (not the display name), e.g. my-herbarium-ocr
+  # Then sign in with Google on the Keys tab ("Google Vertex AI" card). The sign-in
+  # is kept by the app in its own data folder, not in this file.
+  #
+  # Optional, instead of signing in: a service account key.
+  #   service_account_key   the full path of the JSON key file, or its whole contents on
+  #                         one line in single quotes
+  vertex:
+    project_id: ""
+
   # Anthropic Claude.
   anthropic:
     api_key: ""

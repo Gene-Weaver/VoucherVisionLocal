@@ -514,7 +514,7 @@ def _describe_direct_step(step: str, settings: dict, model_id: str = "") -> dict
     """
     if model_id.startswith("api:anthropic:"):
         return _describe_anthropic_step(step, settings, model_id.split(":", 2)[2])
-    if model_id.startswith("api:gemini:"):
+    if model_id.startswith(("api:gemini:", "api:vertex:")):
         return _describe_gemini_step(step, settings, model_id.split(":", 2)[2])
     chosen = choices(settings)[step]
     reasoning = "on" if chosen.get("reasoning") == "on" else "off"

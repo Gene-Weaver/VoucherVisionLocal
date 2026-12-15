@@ -59,7 +59,7 @@ def catalog_payload(*, refresh: bool = False) -> dict:
         "concurrency": block["concurrency"],
         "concurrency_range": [openrouter.CONCURRENCY_MIN, openrouter.CONCURRENCY_MAX],
         "private_only": block["private_only"],
-        "configured": store.is_configured(spec.id, spec.field_names()),
+        "configured": store.is_configured(spec.id, spec.required_field_names()),
         "selection": {"ocr": list(current["selection"]["ocr"]), "parse": current["selection"]["parse"]},
         "cost_tokens": openrouter.COST_TOKENS,
         "key_url": spec.key_url,
@@ -123,7 +123,7 @@ def get_account():
     """Credits and limits of the saved key. The key itself is never returned."""
     spec = _spec()
     store = secret_store()
-    secret = store.get_value(spec.id, "api_key") if store.is_configured(spec.id, spec.field_names()) else None
+    secret = store.get_value(spec.id, "api_key") if store.is_configured(spec.id, spec.required_field_names()) else None
     if not secret:
         return jsonify({"configured": False})
     out = {"configured": True, "ok": False, "message": None}
