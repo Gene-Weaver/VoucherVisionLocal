@@ -194,6 +194,8 @@ def extract_details(payload, models_spec) -> dict[str, dict]:
         out[ident] = {
             "added": _as_date(item.get(models_spec.added_key)) if models_spec.added_key else None,
             "retires": _as_date(item.get(models_spec.retires_key)) if models_spec.retires_key else None,
+            "label": (item.get(models_spec.label_key) if getattr(models_spec, "label_key", None) else None) or None,
+            "lifecycle": item.get("lifecycle") if isinstance(item.get("lifecycle"), str) else None,
         }
     return out
 
@@ -222,6 +224,10 @@ def refresh_models(spec: ProviderSpec, store: SecretStore, state: ProviderState,
                 payload = response.json()
                 ids = extract_ids(payload, spec.models.id_path, spec.models.strip_prefix)
                 details = extract_details(payload, spec.models)
+                if spec.kind == "anthropic" and isinstance(payload, dict):
+                    from vvl.engines import anthropic as anthropic_engine
+
+                    anthropic_engine.remember(payload.get("data"))
             except ValueError:
                 error = "The service answered with something that is not a model list."
         elif response.status_code in (401, 403) or _looks_like_bad_key(response):

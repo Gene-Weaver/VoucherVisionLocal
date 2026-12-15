@@ -506,12 +506,14 @@ def _describe_openrouter_step(model_id: str, step: str, settings: dict, model: d
     return {"controls": controls, "values": values, "sent": sent}
 
 
-def _describe_direct_step(step: str, settings: dict) -> dict:
+def _describe_direct_step(step: str, settings: dict, model_id: str = "") -> dict:
     """A model run with the user's own provider key (vvl/engines/direct.py).
 
     The provider does not say what a model can do, so every control is offered;
     a setting the model refuses is left out of the request automatically.
     """
+    if model_id.startswith("api:anthropic:"):
+        return _describe_anthropic_step(step, settings, model_id.split(":", 2)[2])
     chosen = choices(settings)[step]
     reasoning = "on" if chosen.get("reasoning") == "on" else "off"
     strength = _openrouter_strength(chosen)
@@ -539,6 +541,37 @@ def _describe_direct_step(step: str, settings: dict) -> dict:
     return {"controls": controls, "values": values, "sent": sent}
 
 
+def _describe_anthropic_step(step: str, settings: dict, name: str) -> dict:
+    """A Claude model: the controls follow what Anthropic's Models API says about it."""
+    from vvl.engines import anthropic as anthropic_engine
+
+    item = anthropic_engine.known(name)
+    info = anthropic_engine.facts(item)
+    levels = list(anthropic_engine.thinking_levels(item))
+    chosen = choices(settings)[step]
+    on = bool(levels) and chosen.get("reasoning") == "on"
+    level = chosen.get("strength") if chosen.get("strength") in levels else (levels[0] if levels else None)
+    limit = openrouter_max_tokens(step, chosen.get("output_length", "standard"), "on" if on else "off")
+    fields, asked = anthropic_engine.reasoning_fields(info, level if on else None, limit)
+    controls: dict = {}
+    if levels:
+        can_turn_off = any(t in info["thinking"] for t in ("disabled", "between_tools"))
+        controls["reasoning"] = {
+            "options": ["off", "on"], "model_default": "on", "can_turn_off": can_turn_off,
+            "literal": {"off": {"request": anthropic_engine.reasoning_fields(info, None, limit)[0]},
+                        "on": {"request": {"output_config": {"effort": "{strength}"}}}},
+            "note": None if can_turn_off else "This model always thinks; off uses its lowest effort.",
+        }
+        controls["strength"] = {"options": levels, "default": levels[0]}
+    controls["output_length"] = {"options": ["standard", "long"],
+                                 "max_tokens": {length: openrouter_max_tokens(step, length, "on" if on else "off")
+                                                for length in ("standard", "long")}}
+    values = dict(chosen)
+    if on:
+        values["strength"] = level
+    return {"controls": controls, "values": values, "sent": {"max_tokens": limit, **fields}}
+
+
 def describe_step(model_id: str, step: str, settings: dict, registry=None) -> dict:
     """The controls one model offers for one step, and what the current choice sends."""
     from vvl import openrouter
@@ -546,7 +579,7 @@ def describe_step(model_id: str, step: str, settings: dict, registry=None) -> di
     if openrouter.is_openrouter_id(model_id):
         return _describe_openrouter_step(model_id, step, settings)
     if isinstance(model_id, str) and model_id.startswith("api:"):
-        return _describe_direct_step(step, settings)
+        return _describe_direct_step(step, settings, model_id)
     data = load()
     entry = entry_for(model_id, data, registry)
     chosen = choices(settings)[step]

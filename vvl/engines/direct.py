@@ -99,17 +99,23 @@ def concurrency(settings: dict | None, provider_id: str) -> int:
     return max(CONCURRENCY_MIN, min(CONCURRENCY_MAX, value))
 
 
-def list_price(spec, name: str) -> dict | None:
+def list_price(spec, name: str, label: str | None = None) -> dict | None:
     """{"price_in", "price_out"} in USD per 1,000,000 tokens, or None.
 
     The provider reports no prices, so this is the list price OpenRouter's public
-    catalog shows for the model of exactly the same name. No guessing: a model
-    without an exact match has no price.
+    catalog shows for the same model: the one whose id is exactly the provider's
+    prefix + this name or, when the provider gives a display name (`label`), the
+    one of that owner with exactly that display name. No guessing: no exact
+    match, no price.
     """
     prefix = getattr(getattr(spec, "models", None), "price_prefix", "") or ""
     if not prefix:
         return None
     known = openrouter.catalog.find(prefix + name)
+    if known is None and label:
+        same = [m for m in openrouter.catalog.snapshot(fetch_if_stale=False)["models"]
+                if m.get("id", "").startswith(prefix) and m.get("name") == label]
+        known = same[0] if len(same) == 1 else None
     if not known or known.get("price_in") is None or known.get("price_out") is None:
         return None
     return {"price_in": float(known["price_in"]), "price_out": float(known["price_out"])}

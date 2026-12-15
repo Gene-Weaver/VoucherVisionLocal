@@ -2,6 +2,10 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1028] - 2026-12-14
+
+- **Claude with your own key**: Claude models can now run with an Anthropic key saved on the Keys tab. The **Direct** tab of the Models tab lists the models Anthropic offers your key, with what each can do (reads images, strict JSON, reasoning), an estimated cost per 1,000 images, and retirement dates. Reasoning strength follows the levels each model has.
+
 ## [0.3.1027] - 2026-12-14
 
 - **Models download to the Hugging Face location**: Until you choose a models folder, local models now download to the folder Hugging Face programs use on this computer, so a model downloaded by either is shared. Models you already downloaded are still found.

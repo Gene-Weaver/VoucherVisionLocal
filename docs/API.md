@@ -1454,3 +1454,33 @@ nothing is on disk), and `local.storage` is:
 
 The storage card shows one size bar, or one per place when both are in use and `same_disk` is false.
 
+## 21. Anthropic with your own key (`api:anthropic:<model>`)
+
+Code: `vvl/engines/anthropic.py` (provider kind `anthropic`), tests in `tests/test_anthropic_engine.py`.
+It appears on the Direct tab like OpenAI (section 19): the same `available` / `models` entry,
+`PUT /v1/providers/anthropic/models`, the `direct.anthropic` setting, and the Parallel control.
+
+- Model list: `GET {base_url}/models?limit=1000`. Unlike OpenAI's, each item says what the
+  model can do, so every row of `available` also has `vision`, `structured_output` and
+  `thinking_levels`, the `label` is the display name, and a model whose `lifecycle` is not
+  `active` is `hidden`. A model that cannot read images is offered for parsing only.
+- Requests: `POST {base_url}/messages` with `x-api-key` and `anthropic-version: 2026-10-21`.
+  No sampling fields are sent. The image is a base64 `image` block before the prompt text.
+- Reasoning follows the model's own capabilities (fetched with the list, or by one
+  `GET {base_url}/models/<id>` for a model not listed yet):
+  - on: `output_config.effort` at the chosen level, or the nearest lower level the model has;
+    `thinking: {"type": "adaptive"}` where the model has it; a `budget_tokens` budget on
+    older models that have no effort levels
+  - off: `thinking: {"type": "disabled"}` where allowed, else `{"type": "between_tools"}`,
+    else the lowest effort (some models always think)
+- JSON: `output_config.format` with the prompt's schema when the model supports it.
+- A field the service still refuses (HTTP 400 naming it) is dropped and the request sent
+  once more. HTTP 429, 5xx and 529 are retried with backoff, honoring `retry-after`.
+- A reply with `stop_reason: "refusal"` is an error for that sheet.
+- Cost: Anthropic reports no prices. The list price is the one OpenRouter's public catalog
+  shows for the model of that owner with exactly the same display name (`models.label_key`).
+  No exact match: no price. Reasoning tokens are not reported apart from output tokens.
+- `/v1/generation` offers the reasoning levels the model has (low, medium, high, extra high).
+- Verified 2026-12-14 with `claude-haiku-5-5` on one sheet (21.8 s, 37 fields). The default of
+  32 requests at a time has not been measured for Anthropic.
+

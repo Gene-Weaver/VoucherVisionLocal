@@ -95,6 +95,8 @@ class ModelsSpec(_Model):
     # (a Unix time or a date) and the date it will be retired.
     added_key: str | None = None
     retires_key: str | None = None
+    # Key of each list item holding the model's display name.
+    label_key: str | None = None
     # List prices are looked up in OpenRouter's public catalog under this prefix,
     # by exact name only ("openai/" + "gpt-5.4" -> "openai/gpt-5.4"). Empty: no prices.
     price_prefix: str = ""

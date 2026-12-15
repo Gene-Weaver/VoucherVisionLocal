@@ -16,7 +16,7 @@ from vvl import openrouter, settings
 from vvl import providers as provider_service
 from vvl.api.common import find_provider, json_body, provider_state, providers_registry, secret_store, settings_file
 from vvl.engines import direct as direct_engines
-from vvl.catalog import api_provider_entry
+from vvl.catalog import DIRECT_KINDS, api_provider_entry
 from vvl.errors import ApiError
 
 bp = Blueprint("vvl_keys", __name__)
@@ -88,7 +88,7 @@ def put_models(provider_id):
     """{"add": [...], "remove": [...], "concurrency": n}: which of this provider's models the
     pickers offer, and how many requests run at once."""
     spec = find_provider(provider_id)
-    if spec.role != "model_provider" or spec.kind != direct_engines.KIND:
+    if spec.role != "model_provider" or spec.kind not in DIRECT_KINDS:
         raise ApiError("INVALID_INPUT", f"Models of {spec.label} cannot be added here.", status=400)
     body = json_body()
     unknown = sorted(set(body) - {"add", "remove", "concurrency"})

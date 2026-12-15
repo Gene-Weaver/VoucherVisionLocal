@@ -123,10 +123,11 @@ def test_dates_from_the_list_and_cost_from_a_list_price(image):
 
     from vvl import providers
 
-    spec = SimpleNamespace(id_path="data[].id", strip_prefix="", added_key="created", retires_key="shutdown_date")
+    spec = SimpleNamespace(id_path="data[].id", strip_prefix="", added_key="created", retires_key="shutdown_date", label_key=None)
     payload = {"data": [{"id": "a", "created": 1765000000, "shutdown_date": "2027-04-01"}, {"id": "b", "created": 0}]}
     assert providers.extract_details(payload, spec) == {
-        "a": {"added": "2025-12-06", "retires": "2027-04-01"}, "b": {"added": None, "retires": None}}
+        "a": {"added": "2025-12-06", "retires": "2027-04-01", "label": None, "lifecycle": None},
+        "b": {"added": None, "retires": None, "label": None, "lifecycle": None}}
 
     engine, _seen = make(lambda body: reply("text", prompt_tokens=1_000_000, completion_tokens=500_000,
                                            completion_tokens_details={"reasoning_tokens": 100_000}))

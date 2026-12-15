@@ -48,7 +48,7 @@ export function mountDirectModels(host) {
         const v = viewOf(p.id);
         const needle = v.q.trim().toLowerCase();
         return p.available
-            .filter((m) => (v.all || !m.hidden) && (!needle || m.id.toLowerCase().includes(needle)))
+            .filter((m) => (v.all || !m.hidden) && (!needle || m.id.toLowerCase().includes(needle) || String(m.label || '').toLowerCase().includes(needle)))
             .sort((a, b) => (b.added || '').localeCompare(a.added || '') || a.id.localeCompare(b.id));
     }
 
@@ -97,6 +97,10 @@ export function mountDirectModels(host) {
         const age = monthsSince(m.added);
         return el('span', { class: 'org-tags' },
             age !== null && age < NEW_MONTHS ? el('span', { class: 'org-tag is-free' }, 'New') : null,
+            m.vision === true ? el('span', { class: 'org-tag is-img' }, 'Vision') : null,
+            m.vision === false ? el('span', { class: 'org-tag' }, 'Text') : null,
+            m.structured_output ? el('span', { class: 'org-tag', title: 'Strict JSON output' }, 'JSON') : null,
+            (m.thinking_levels || []).length ? el('span', { class: 'org-tag', title: `Reasoning levels: ${m.thinking_levels.join(', ')}` }, 'Reasoning') : null,
             m.hidden ? el('span', { class: 'org-tag' }, 'Hidden by default') : null,
             m.retires ? el('span', { class: 'org-tag dm-retires' }, `Retires ${monthYear(m.retires)}`) : null);
     }
@@ -122,7 +126,9 @@ export function mountDirectModels(host) {
                     type: 'button', class: `org-add${m.in_pickers ? ' is-added' : ''}`,
                     onclick: () => change(p, m.in_pickers ? { remove: [m.id] } : { add: [m.id] }),
                 }, m.in_pickers ? '✓ Added' : '+ Add')),
-                el('td', null, el('span', { class: 'dm-name' }, m.id)),
+                el('td', null, m.label && m.label !== m.id
+                    ? [el('div', { class: 'org-name' }, m.label), el('div', { class: 'dm-name dm-id' }, m.id)]
+                    : el('span', { class: 'dm-name' }, m.id)),
                 el('td', { class: 'nowrap org-sub' }, monthYear(m.added) || '—'),
                 el('td', { class: 'nowrap' }, tags(m)),
                 costCells(m))))));
@@ -158,7 +164,7 @@ export function mountDirectModels(host) {
             el('div', { class: 'dm-tools' }, search,
                 hiddenCount ? el('label', { class: 'dm-check' },
                     el('input', { type: 'checkbox', checked: v.all, onchange: (e) => { v.all = e.target.checked; render(); } }),
-                    `Show all ${p.available.length}`, infoTip('Also lists dated copies of each model and the speech, image, and embedding models, which cannot read a label.')) : null,
+                    `Show all ${p.available.length}`, infoTip('Also lists models that are hidden by default: dated copies, retired or deprecated models, and speech, image, and embedding models.')) : null,
                 el('span', { class: 'dm-spacer' }),
                 el('button', { type: 'button', class: 'link-button', disabled: refreshing.has(p.id), onclick: () => refreshList(p) },
                     refreshing.has(p.id) ? 'Refreshing…' : 'Refresh list')),

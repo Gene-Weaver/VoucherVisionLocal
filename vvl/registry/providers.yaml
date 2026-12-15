@@ -76,7 +76,7 @@ providers:
     brand_color: '#D97757'
     role: model_provider
     kind: anthropic
-    purpose: ""
+    purpose: Claude models with your own Anthropic key.
     sends_images: true
     optional: true
     base_url: https://api.anthropic.com/v1
@@ -91,14 +91,18 @@ providers:
       url: "{base_url}/models"
       auth: "header:x-api-key"
       extra_headers:
-        anthropic-version: "2023-06-01"
+        anthropic-version: "2026-10-21"
       ok_status: [200]
     models:
       source: list_endpoint
-      url: "{base_url}/models"
+      url: "{base_url}/models?limit=1000"
+      added_key: created_at
+      retires_key: retires_at
+      label_key: display_name
+      price_prefix: "anthropic/"
       auth: "header:x-api-key"
       extra_headers:
-        anthropic-version: "2023-06-01"
+        anthropic-version: "2026-10-21"
       id_path: "data[].id"
     enabled: true
 

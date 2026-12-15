@@ -19,7 +19,7 @@ const DOWNLOAD_KIND = 'model_download';
 const SUBTABS = [
     { id: 'local', icon: 'shield', title: 'Local', subtitle: 'Runs on this computer' },
     { id: 'remote', icon: 'cloud', title: 'OpenRouter', subtitle: 'One key, many companies' },
-    { id: 'direct', icon: 'cloud', title: 'Direct', subtitle: 'Your own OpenAI key' },
+    { id: 'direct', icon: 'cloud', title: 'Direct', subtitle: 'Your own OpenAI or Anthropic key' },
 ];
 const TONE = { local: 'local', remote: 'remote', direct: 'remote' };   // green: stays here; amber: images are sent
 
@@ -384,7 +384,7 @@ export async function mount(panel) {
                 load({ quiet: true });
             }
             // A link to a provider (e.g. from the Keys tab) opens that provider's tab.
-            if (target) showTab(target === 'local' ? 'local' : (target === 'direct' || target === 'openai' ? 'direct' : 'remote'));
+            if (target) showTab(target === 'local' ? 'local' : (['direct', 'openai', 'anthropic', 'gemini'].includes(target) ? 'direct' : 'remote'));
             else if (activeTab === 'direct') direct.load({ quiet: true });
         },
     };

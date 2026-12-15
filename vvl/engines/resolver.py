@@ -8,7 +8,7 @@ Engines are created by factories registered per source (and, for `api`, per
 provider kind). A factory may come with a `check(ref, context) -> (runnable,
 reason)` hook, used by `availability()` and before `resolve_engine()` creates
 an engine. The demo, local, OpenRouter, and OpenAI (kind `openai_compat`,
-vvl/engines/direct.py) factories are registered here; the other `api:` kinds raise ModelNotAvailable until an adapter calls
+vvl/engines/direct.py), and Anthropic (vvl/engines/anthropic.py) factories are registered here; the other `api:` kinds raise ModelNotAvailable until an adapter calls
 `register_factory("api", ..., kind="gemini")` and so on. The pipeline only
 ever calls `resolve_engine()`.
 """
@@ -19,6 +19,7 @@ import re
 import threading
 from typing import Callable
 
+from vvl.engines import anthropic as anthropic_engines
 from vvl.engines import direct as direct_engines
 from vvl.engines import local as local_engines
 from vvl.engines import mock
@@ -42,11 +43,13 @@ _factories: dict[tuple[str, str | None], Factory] = {
     ("local", None): local_engines.create,
     ("api", "openrouter"): openrouter_engines.create,
     ("api", direct_engines.KIND): direct_engines.create,
+    ("api", anthropic_engines.KIND): anthropic_engines.create,
 }
 _checks: dict[tuple[str, str | None], Check] = {
     ("local", None): local_engines.availability,
     ("api", "openrouter"): openrouter_engines.availability,
     ("api", direct_engines.KIND): direct_engines.availability,
+    ("api", anthropic_engines.KIND): anthropic_engines.availability,
 }
 _factories_lock = threading.Lock()
 

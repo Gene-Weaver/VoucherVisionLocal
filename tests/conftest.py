@@ -47,6 +47,9 @@ def vvl_env(tmp_path, monkeypatch):
     from vvl import local_models
 
     local_models.forget_hf_flag()
+    from vvl.engines import anthropic as anthropic_engine
+
+    anthropic_engine.forget_models()
     return {key: Path(value) for key, value in env.items()}
 
 

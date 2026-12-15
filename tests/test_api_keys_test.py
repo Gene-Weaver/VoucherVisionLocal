@@ -153,7 +153,8 @@ def test_models_refresh(fake_app, fake_server, auth):
     assert [m["model_id"] for m in entry["available"]] == ["api:fakeai:alpha", "api:fakeai:beta"]
     assert entry["available"][0] == {
         "id": "alpha", "model_id": "api:fakeai:alpha", "label": "alpha", "added": None, "retires": None,
-        "hidden": False, "in_pickers": False, "price_in": None, "price_out": None, "cost_1k": None}
+        "hidden": False, "vision": None, "structured_output": None, "thinking_levels": None,
+        "in_pickers": False, "price_in": None, "price_out": None, "cost_1k": None}
     assert entry["models"] == []
     assert entry["runnable"] is True   # an OpenAI-compatible provider with a saved key
     assert FAKE_KEY not in response.get_data(as_text=True)

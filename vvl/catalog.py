@@ -21,6 +21,7 @@ from vvl.engines import (
 from vvl import openrouter
 from vvl.engines import local as local_engines
 from vvl.engines import mock
+from vvl.engines import anthropic as anthropic_engines
 from vvl.engines import direct as direct_engines
 from vvl.engines import openrouter as openrouter_engines
 from vvl.providers import ProviderState, cached_models
@@ -267,6 +268,20 @@ def openrouter_entry(spec, store: SecretStore, settings: dict | None) -> dict:
     }
 
 
+# Provider kinds that run with the user's own key (the "Direct" tab of the Models tab).
+DIRECT_KINDS = (direct_engines.KIND, anthropic_engines.KIND)
+
+
+def _direct_abilities(spec, name: str) -> dict:
+    """What the provider itself reports about a model; None where it reports nothing."""
+    item = anthropic_engines.known(name) if spec.kind == anthropic_engines.KIND else None
+    if item is None:
+        return {"vision": None, "structured_output": None, "thinking_levels": None}
+    info = anthropic_engines.facts(item)
+    return {"vision": info["vision"], "structured_output": info["structured_output"],
+            "thinking_levels": list(anthropic_engines.thinking_levels(item))}
+
+
 def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings: dict | None = None) -> dict:
     """One entry of /v1/models `api.providers` (also the refresh route's answer)."""
     if spec.kind == "openrouter":
@@ -284,7 +299,7 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
     hide = re.compile(spec.models.hide) if spec.models.hide else None
     if hide is not None:
         model_ids = [m for m in model_ids if not hide.search(m)]
-    has_engine = spec.kind == direct_engines.KIND
+    has_engine = spec.kind in DIRECT_KINDS
     if not has_engine:
         reason = API_UNAVAILABLE_REASON
     else:
@@ -298,19 +313,29 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
         listed = list((cache or {}).get("models") or []) if models_state == "loaded" else []
         available = []
         for name in listed:
-            price = direct_engines.list_price(spec, name)
             info = details.get(name) or {}
+            price = direct_engines.list_price(spec, name, info.get("label"))
             available.append({
-                "id": name, "model_id": f"api:{spec.id}:{name}", "label": name,
+                "id": name, "model_id": f"api:{spec.id}:{name}", "label": info.get("label") or name,
                 "added": info.get("added"), "retires": info.get("retires"),
-                "hidden": bool(hide is not None and hide.search(name)),
+                # Hidden by default: names the provider's pattern matches, and models no longer active.
+                "hidden": bool((hide is not None and hide.search(name)) or info.get("lifecycle") not in (None, "active")),
+                **_direct_abilities(spec, name),
                 "in_pickers": name in added,
                 "price_in": price["price_in"] if price else None,
                 "price_out": price["price_out"] if price else None,
                 "cost_1k": {role: openrouter.estimate_per_thousand(price["price_in"], price["price_out"], role)
                             for role in ("ocr", "parse")} if price else None,
             })
-        entry_models = [{"id": m, "model_id": f"api:{spec.id}:{m}", "label": m} for m in added]
+        entry_models = []
+        for m in added:
+            abilities = _direct_abilities(spec, m)
+            model = {"id": m, "model_id": f"api:{spec.id}:{m}", "label": (details.get(m) or {}).get("label") or m}
+            if abilities["vision"] is not None:
+                model["capabilities"] = {"vision": abilities["vision"], "structured_output": bool(abilities["structured_output"]),
+                                         "thinking_levels": abilities["thinking_levels"] or []}
+                model["roles"] = ["ocr", "parse"] if abilities["vision"] else ["parse"]
+            entry_models.append(model)
     return {
         "id": spec.id,
         "label": spec.label,
