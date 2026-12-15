@@ -2,57 +2,14 @@
 
 Major changes for each VoucherVisionLocal release.
 
-## [0.3.1030] - 2026-12-14
+## [0.3.1031] - 2026-12-14
 
-- **Gemini through Vertex AI, billed to your own Google Cloud project**: The Keys tab has a new **Google Vertex AI** entry. Enter your Google Cloud project ID and **sign in with Google** from inside the app. The app downloads Google's sign-in tool for itself, so there is no key to copy and nothing to install by hand.
-- **Redesigned Keys tab**: Services are listed on the left with a status dot (green check: working, orange: saved but not working, gray: not used), the form is in the middle, and step-by-step instructions with screenshots are on the right.
-
-## [0.3.1029] - 2026-12-14
-
-- **Gemini with your own key**: Gemini models can now run with a Google AI Studio key saved on the Keys tab. The **Direct** tab of the Models tab lists the models Google offers your key, with an estimated cost per 1,000 images. Reasoning strength and high image detail work for these models.
-- **Price estimates on one line**: The estimated cost in the model tables now reads as one range, for example $10–$20.
-
-## [0.3.1028] - 2026-12-14
-
-- **Claude with your own key**: Claude models can now run with an Anthropic key saved on the Keys tab. The **Direct** tab of the Models tab lists the models Anthropic offers your key, with what each can do (reads images, strict JSON, reasoning), an estimated cost per 1,000 images, and retirement dates. Reasoning strength follows the levels each model has.
-
-## [0.3.1027] - 2026-12-14
-
-- **Models download to the Hugging Face location**: Until you choose a models folder, local models now download to the folder Hugging Face programs use on this computer, so a model downloaded by either is shared. Models you already downloaded are still found.
-- **Include models from Hugging Face download location**: With a models folder chosen, a new checkbox on the Models tab also shows and uses models already in the Hugging Face location. When the two are on different disks, each gets its own size bar.
-
-## [0.3.1026] - 2026-12-14
-
-- **Setup page**: The first choice is now **Cloud** (run models using APIs: OpenRouter, Gemini, OpenAI, Anthropic).
-- **Models tab**: The Download button for local models moved to the left of each row, matching the Add buttons of the OpenRouter and Direct tabs.
-
-## [0.3.1025] - 2026-12-14
-
-- **Faster OpenAI batches**: OpenAI models now run up to 32 requests at a time (it was 4). A **Parallel** control on the OpenAI card of the Models tab changes it, and batches on the VVL tab follow it.
-- **Setup page**: Added a link to the Keys tab for using your own provider keys.
-
-## [0.3.1024] - 2026-12-14
-
-- **Direct models tab**: The Models tab has a third tab, **Direct**, for models you run with your own provider key. It lists the models OpenAI offers your key, newest first, with an estimated cost per 1,000 images and a retirement date where one is announced. Add the ones you want and they appear in the OCR and parsing pickers. Google Gemini and Anthropic Claude are shown as coming soon.
-- **Settings for OpenAI models**: The reasoning, output length and image detail chips now work for OpenAI models.
-
-## [0.3.1023] - 2026-12-14
-
-- **OpenAI with your own key**: Models from OpenAI can now run with an OpenAI key saved on the Keys tab. The list of models comes from OpenAI itself, so new models appear without an app update.
-- **VoucherVisionGO key removed**: The app no longer asks for a VoucherVisionGO key. Elevation lookups still work and need no key.
-
-## [0.3.1022] - 2026-12-14
-
-- **GPU meters recover**: The GPU meters in the header no longer stay blank for the rest of a session when the NVIDIA tool fails to answer during a hardware check, for example while a large model loads. The app now matches each card by its PCI address and checks the hardware again on its own.
-
-## [0.3.1021] - 2026-12-14
-
-- **Hints stay on top**: Hover hints are no longer hidden behind the tab bar, table headers or neighboring cards, and they stay inside the window.
-
-## [0.3.1020] - 2026-12-14
-
-- **Full-precision Qwen3-VL 32B**: Added two 66.7 GB builds to the Models tab: **Qwen3-VL 32B (F16)** and the reasoning edition **Qwen3-VL Thinking 32B (F16)**, which always thinks before it answers.
-- **Qwen4**: Added **Qwen4 35B-A3B** in two builds: **Q8** (60.9 GB) and full-precision **BF16** (113.7 GB).
+- **Use your own provider keys (OpenAI, Anthropic, Google AI Studio, Vertex AI)**: Run OpenAI, Claude, and Gemini models directly with your own accounts instead of OpenRouter. For **Google Vertex AI**, enter your Google Cloud project ID and sign in with Google inside the app—the app installs Google's sign-in tool automatically, with no API key to copy. OpenAI batches run up to 32 requests at a time by default with a **Parallel** control, and reasoning, output length, and image detail controls work across supported direct models.
+- **Direct models tab**: Added a **Direct** tab under **Models** listing the models offered by your connected OpenAI, Anthropic, Google AI Studio, and Vertex AI accounts, with single-line cost estimates per 1,000 images, capabilities, and retirement dates.
+- **Redesigned Keys tab**: Services appear on the left with a status dot (green check: working, orange: saved but not working, gray: not used), settings in the middle, and step-by-step guides with screenshots on the right. The **VoucherVisionGO** key requirement was removed (elevation lookups still work with no key).
+- **Shared Hugging Face models folder**: Local models now download to the default Hugging Face folder so other Hugging Face apps can share them. When using a custom models folder, a new checkbox lets you also include models already in the Hugging Face folder, with separate disk bars when they are on different drives.
+- **New local models**: Added **Qwen3-VL 32B (F16)**, **Qwen3-VL Thinking 32B (F16)**, and **Qwen4 35B-A3B** (**Q8** and **BF16**).
+- **Setup, UI, and hardware monitor polish**: Setup now offers **Cloud** first with a link to the Keys tab, local model **Download** buttons moved to the left of each row, hover hints render in a floating bubble so nothing covers them, and NVIDIA GPU meters recover automatically if hardware reporting temporarily drops while loading a large model.
 
 ## [0.3.1019] - 2026-12-11
 
