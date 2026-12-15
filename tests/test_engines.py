@@ -55,7 +55,7 @@ def test_availability(context):
     assert availability("local:qwen3-vl-8b-q8", context) == (
         False, "Download this model and install the llama.cpp engine first (Models and Engine tabs).")
     assert availability("api:openai:gpt-4o", context) == (False, "Add a key for OpenAI first (Keys tab).")
-    assert availability("api:gemini:gemini-x", context) == (False, "This provider is not available in this version yet. Use OpenRouter for hosted models.")
+    assert availability("api:gemini:gemini-x", context) == (False, "Add a key for Google Gemini first (Keys tab).")
     with pytest.raises(ModelIdError):
         availability("local:not-a-build", context)
     with pytest.raises(ModelIdError):

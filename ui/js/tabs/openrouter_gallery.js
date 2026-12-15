@@ -248,7 +248,7 @@ export function mountOpenRouterGallery(host, provider) {
                     el('td', { class: 'nowrap' }, addButton(m)),
                     el('td', { title: m.description || null }, el('div', { class: 'org-name' }, m.name), el('div', { class: 'org-sub' }, dot(m.owner), ' ', m.owner_label)),
                     el('td', { class: 'nowrap' }, tags(m)),
-                    el('td', { class: 'num' }, el('b', null, usd(c.typical)), c.typical ? el('div', { class: 'org-sub' }, `–${usd(c.high)}`) : null),
+                    el('td', { class: 'num' }, el('b', null, usd(c.typical)), c.typical ? el('span', { class: 'org-sub' }, `–${usd(c.high)}`) : null),
                     el('td', { class: 'num' }, m.free ? 'Free' : `${perM(m.price_in)} · ${perM(m.price_out)}`),
                     el('td', { class: 'num' }, ctx(m.context_length)),
                     el('td', { class: 'num' }, released(m)));

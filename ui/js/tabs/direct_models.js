@@ -49,7 +49,9 @@ export function mountDirectModels(host) {
         const needle = v.q.trim().toLowerCase();
         return p.available
             .filter((m) => (v.all || !m.hidden) && (!needle || m.id.toLowerCase().includes(needle) || String(m.label || '').toLowerCase().includes(needle)))
-            .sort((a, b) => (b.added || '').localeCompare(a.added || '') || a.id.localeCompare(b.id));
+            // Newest first; a provider that gives no dates is ordered by name, higher version numbers first.
+            .sort((a, b) => (b.added || '').localeCompare(a.added || '')
+                || (a.added ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id, 'en', { numeric: true })));
     }
 
     function accept(entry) {
@@ -110,7 +112,7 @@ export function mountDirectModels(host) {
         const typical = m.cost_1k.ocr.typical + m.cost_1k.parse.typical;
         const high = m.cost_1k.ocr.high + m.cost_1k.parse.high;
         return [
-            el('td', { class: 'num' }, el('b', null, usd(typical)), typical ? el('div', { class: 'org-sub' }, `–${usd(high)}`) : null),
+            el('td', { class: 'num' }, el('b', null, usd(typical)), typical ? el('span', { class: 'org-sub' }, `–${usd(high)}`) : null),
             el('td', { class: 'num' }, `${perM(m.price_in)} · ${perM(m.price_out)}`),
         ];
     }
@@ -170,7 +172,7 @@ export function mountDirectModels(host) {
                     refreshing.has(p.id) ? 'Refreshing…' : 'Refresh list')),
             rows.length ? table(p, rows.slice(0, v.limit)) : el('div', { class: 'dm-note' }, 'No models match.'),
             rows.length > v.limit ? el('button', { type: 'button', class: 'button-secondary button-small dm-more', onclick: () => { v.limit += MORE_ROWS; render(); } },
-                `Show older (${rows.length - v.limit} more)`) : null,
+                `${rows.some((m) => m.added) ? 'Show older' : 'Show more'} (${rows.length - v.limit} more)`) : null,
         ];
     }
 

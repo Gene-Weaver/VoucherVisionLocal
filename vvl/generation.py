@@ -514,6 +514,8 @@ def _describe_direct_step(step: str, settings: dict, model_id: str = "") -> dict
     """
     if model_id.startswith("api:anthropic:"):
         return _describe_anthropic_step(step, settings, model_id.split(":", 2)[2])
+    if model_id.startswith("api:gemini:"):
+        return _describe_gemini_step(step, settings, model_id.split(":", 2)[2])
     chosen = choices(settings)[step]
     reasoning = "on" if chosen.get("reasoning") == "on" else "off"
     strength = _openrouter_strength(chosen)
@@ -538,6 +540,40 @@ def _describe_direct_step(step: str, settings: dict, model_id: str = "") -> dict
     values = dict(chosen)
     if reasoning == "on":
         values["strength"] = strength
+    return {"controls": controls, "values": values, "sent": sent}
+
+
+def _describe_gemini_step(step: str, settings: dict, name: str) -> dict:
+    """A Gemini model: Google's list says whether it thinks; the levels it takes are found by asking."""
+    from vvl.engines import gemini as gemini_engine
+
+    levels = list(gemini_engine.thinking_levels(gemini_engine.known(name)))
+    chosen = choices(settings)[step]
+    on = bool(levels) and chosen.get("reasoning") == "on"
+    level = chosen.get("strength") if chosen.get("strength") in levels else (levels[0] if levels else None)
+    limit = openrouter_max_tokens(step, chosen.get("output_length", "standard"), "on" if on else "off")
+    controls: dict = {}
+    if levels:
+        controls["reasoning"] = {
+            "options": ["off", "on"], "model_default": "on", "can_turn_off": True,
+            "literal": {"off": {"request": {"thinkingConfig": {"thinkingLevel": "minimal"}}},
+                        "on": {"request": {"thinkingConfig": {"thinkingLevel": "{strength}"}}}},
+            "note": "A level the model does not have is replaced by the nearest lower one.",
+        }
+        controls["strength"] = {"options": levels, "default": levels[0]}
+    controls["output_length"] = {"options": ["standard", "long"],
+                                 "max_tokens": {length: openrouter_max_tokens(step, length, "on" if on else "off")
+                                                for length in ("standard", "long")}}
+    sent: dict = {"maxOutputTokens": limit}
+    if levels:
+        sent["thinkingConfig"] = gemini_engine.thinking_choices(level if on else None)[0]
+    if step == "ocr":
+        controls["image_detail"] = {"options": ["standard", "high"], "needs_engine_restart": False}
+        if chosen.get("image_detail") == "high":
+            sent["mediaResolution"] = "MEDIA_RESOLUTION_HIGH"
+    values = dict(chosen)
+    if on:
+        values["strength"] = level
     return {"controls": controls, "values": values, "sent": sent}
 
 

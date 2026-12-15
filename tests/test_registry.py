@@ -25,7 +25,7 @@ def test_shipped_providers_load():
     assert ids == ["gemini", "anthropic", "openai", "openrouter", "huggingface"]
     gemini = loader.find_provider("gemini")
     assert gemini.role == "model_provider"
-    assert gemini.test.auth == "query:key"
+    assert gemini.test.auth == "header:x-goog-api-key"   # the key is never put in the address
     assert gemini.models.id_path == "models[].name"
     assert gemini.models.strip_prefix == "models/"
     assert loader.find_provider("huggingface").field_names() == ["token"]

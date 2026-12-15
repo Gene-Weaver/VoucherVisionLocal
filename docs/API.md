@@ -1484,3 +1484,33 @@ It appears on the Direct tab like OpenAI (section 19): the same `available` / `m
 - Verified 2026-12-14 with `claude-haiku-5-5` on one sheet (21.8 s, 37 fields). The default of
   32 requests at a time has not been measured for Anthropic.
 
+## 22. Google Gemini with your own key (`api:gemini:<model>`)
+
+Code: `vvl/engines/gemini.py` (provider kind `gemini`), tests in `tests/test_gemini_engine.py`.
+It appears on the Direct tab like OpenAI and Anthropic (sections 19 and 21). This is the
+Google AI Studio key path; service accounts (Vertex AI) are not built yet.
+
+- Model list: `GET {base_url}/models?pageSize=1000` with the key in the `x-goog-api-key`
+  header (never in the address). Each item has a display name, size limits, the methods it
+  supports, and whether it thinks. A model that does not take `generateContent`, or whose
+  name matches `models.hide`, is `hidden`. Google gives no dates, so the Direct tab orders
+  these models by name, higher version numbers first.
+- Requests: `POST {base_url}/models/<model>:generateContent`. The image is an `inlineData`
+  part before the prompt text. No sampling fields are sent.
+- Google does not say which thinking levels a model takes, so they are found by asking; a
+  field refused with HTTP 400 is replaced by the next choice and remembered while the app runs:
+  - reasoning on: `thinkingConfig.thinkingLevel` at the chosen level, each lower level, a
+    `thinkingBudget` (older models), then nothing
+  - reasoning off: `thinkingLevel` `minimal`, `low`, `thinkingBudget: 0`, then nothing
+  - JSON: `responseMimeType: application/json` with `responseJsonSchema`; then without the
+    schema; then plain text
+  - image detail "high": `mediaResolution: MEDIA_RESOLUTION_HIGH`
+- A blocked prompt (`promptFeedback.blockReason`) or an empty reply with a blocking
+  `finishReason` is an error for that sheet. HTTP 429 and 5xx are retried with backoff.
+- Usage: `promptTokenCount`, `candidatesTokenCount`, and `thoughtsTokenCount`. Thinking
+  tokens are reported apart from the answer and are priced at the output rate.
+- Cost: the list price OpenRouter's public catalog shows for `google/<model>` (exact id),
+  or for the Google model with exactly the same display name. No exact match: no price.
+- Verified 2026-12-14 with `gemini-3.1-flash-lite` on one sheet (6.7 s, 37 fields; thinking
+  level `low` and the JSON schema were accepted on the first request).
+

@@ -23,6 +23,7 @@ from vvl.engines import local as local_engines
 from vvl.engines import mock
 from vvl.engines import anthropic as anthropic_engines
 from vvl.engines import direct as direct_engines
+from vvl.engines import gemini as gemini_engines
 from vvl.engines import openrouter as openrouter_engines
 from vvl.providers import ProviderState, cached_models
 from vvl.secrets.store import SecretStore
@@ -269,11 +270,16 @@ def openrouter_entry(spec, store: SecretStore, settings: dict | None) -> dict:
 
 
 # Provider kinds that run with the user's own key (the "Direct" tab of the Models tab).
-DIRECT_KINDS = (direct_engines.KIND, anthropic_engines.KIND)
+DIRECT_KINDS = (direct_engines.KIND, anthropic_engines.KIND, gemini_engines.KIND)
 
 
 def _direct_abilities(spec, name: str) -> dict:
     """What the provider itself reports about a model; None where it reports nothing."""
+    if spec.kind == gemini_engines.KIND:
+        # Google's list says only whether a model thinks.
+        item = gemini_engines.known(name)
+        levels = list(gemini_engines.thinking_levels(item)) if item is not None else None
+        return {"vision": None, "structured_output": None, "thinking_levels": levels}
     item = anthropic_engines.known(name) if spec.kind == anthropic_engines.KIND else None
     if item is None:
         return {"vision": None, "structured_output": None, "thinking_levels": None}
@@ -319,7 +325,8 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
                 "id": name, "model_id": f"api:{spec.id}:{name}", "label": info.get("label") or name,
                 "added": info.get("added"), "retires": info.get("retires"),
                 # Hidden by default: names the provider's pattern matches, and models no longer active.
-                "hidden": bool((hide is not None and hide.search(name)) or info.get("lifecycle") not in (None, "active")),
+                "hidden": bool((hide is not None and hide.search(name)) or info.get("lifecycle") not in (None, "active")
+                               or (spec.kind == gemini_engines.KIND and not gemini_engines.generates_text(gemini_engines.known(name)))),
                 **_direct_abilities(spec, name),
                 "in_pickers": name in added,
                 "price_in": price["price_in"] if price else None,

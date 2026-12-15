@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1029] - 2026-12-14
+
+- **Gemini with your own key**: Gemini models can now run with a Google AI Studio key saved on the Keys tab. The **Direct** tab of the Models tab lists the models Google offers your key, with an estimated cost per 1,000 images. Reasoning strength and high image detail work for these models.
+- **Price estimates on one line**: The estimated cost in the model tables now reads as one range, for example $10–$20.
+
 ## [0.3.1028] - 2026-12-14
 
 - **Claude with your own key**: Claude models can now run with an Anthropic key saved on the Keys tab. The **Direct** tab of the Models tab lists the models Anthropic offers your key, with what each can do (reads images, strict JSON, reasoning), an estimated cost per 1,000 images, and retirement dates. Reasoning strength follows the levels each model has.

@@ -572,7 +572,7 @@ export async function mount(panel) {
             return { id: 'direct', status: 'done', title, text: `Saved: ${saved.map((p) => p.label).join(', ')}`,
                 action: button('Keys', go, { primary: false }), required: false };
         }
-        return { id: 'direct', status: 'todo', title, text: 'Optional: use your own OpenAI or Anthropic key instead of OpenRouter.',
+        return { id: 'direct', status: 'todo', title, text: 'Optional: use your own Google, OpenAI, or Anthropic key instead of OpenRouter.',
             tip: 'Add the key on the Keys tab, then pick models on the Models tab under Direct.',
             action: button('Open Keys', go, { primary: false }), required: false };
     }

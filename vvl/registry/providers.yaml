@@ -48,7 +48,7 @@ providers:
     brand_color: '#4796E3'
     role: model_provider
     kind: gemini
-    purpose: ""
+    purpose: Gemini models with your own Google AI Studio key.
     sends_images: true
     optional: true
     base_url: https://generativelanguage.googleapis.com/v1beta
@@ -61,14 +61,17 @@ providers:
     test:
       method: GET
       url: "{base_url}/models"
-      auth: "query:key"
+      auth: "header:x-goog-api-key"
       ok_status: [200]
     models:
       source: list_endpoint
-      url: "{base_url}/models"
-      auth: "query:key"
+      url: "{base_url}/models?pageSize=1000"
+      auth: "header:x-goog-api-key"
       id_path: "models[].name"
       strip_prefix: "models/"
+      label_key: displayName
+      price_prefix: "google/"
+      hide: 'image|audio|tts|transcribe|live|embedding|aqa|imagen|veo|lyria|nano-banana|genie|omni|robotics|computer-use|antigravity|deep-research|-\d{2}-\d{4}$|-\d{3}$|-latest$'
     enabled: true
 
   - id: anthropic

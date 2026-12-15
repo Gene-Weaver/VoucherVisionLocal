@@ -228,6 +228,10 @@ def refresh_models(spec: ProviderSpec, store: SecretStore, state: ProviderState,
                     from vvl.engines import anthropic as anthropic_engine
 
                     anthropic_engine.remember(payload.get("data"))
+                if spec.kind == "gemini" and isinstance(payload, dict):
+                    from vvl.engines import gemini as gemini_engine
+
+                    gemini_engine.remember(payload.get("models"))
             except ValueError:
                 error = "The service answered with something that is not a model list."
         elif response.status_code in (401, 403) or _looks_like_bad_key(response):

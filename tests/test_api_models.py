@@ -82,7 +82,7 @@ def test_models_shape(client, auth, no_system):
     assert gemini["configured"] is False
     assert gemini["models_state"] == "no_key"
     assert gemini["models"] == []
-    assert gemini["unavailable_reason"] == "This provider is not available in this version yet. Use OpenRouter for hosted models."
+    assert gemini["unavailable_reason"] == "Add a key for Google Gemini first (Keys tab)."
 
     assert body["demo"] == [{"model_id": "demo:mock", "label": "Demo engine (sample output, no model)",
                              "roles": ["ocr", "parse"], "runnable": True}]

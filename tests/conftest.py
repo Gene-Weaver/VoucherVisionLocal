@@ -50,6 +50,9 @@ def vvl_env(tmp_path, monkeypatch):
     from vvl.engines import anthropic as anthropic_engine
 
     anthropic_engine.forget_models()
+    from vvl.engines import gemini as gemini_engine
+
+    gemini_engine.forget()
     return {key: Path(value) for key, value in env.items()}
 
 

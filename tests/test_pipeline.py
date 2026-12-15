@@ -116,7 +116,8 @@ def test_process_non_runnable_model_is_409(client, auth, field, value):
     assert body["details"]["unavailable_reason"] in (
         "Download this model and install the llama.cpp engine first (Models and Engine tabs).",
         "This provider is not available in this version yet. Use OpenRouter for hosted models.",
-        "Add a key for Anthropic Claude first (Keys tab).")
+        "Add a key for Anthropic Claude first (Keys tab).",
+        "Add a key for Google Gemini first (Keys tab).")
     assert body["message"] == body["details"]["unavailable_reason"]
 
 
