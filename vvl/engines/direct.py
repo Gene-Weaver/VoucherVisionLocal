@@ -16,7 +16,9 @@ straight through. A new model works the day it appears in the list.
     JSON           `response_format` with the strict schema; dropped when refused
     token limit    `max_completion_tokens`; `max_tokens` when the service asks for it
 
-The service reports no prices, so results carry token counts and a cost of 0.
+The service reports no prices. When OpenRouter's public catalog lists a model of
+exactly the same name, its list price is used for the cost estimate; otherwise
+results carry token counts and a cost of 0.
 """
 
 from __future__ import annotations
@@ -80,6 +82,28 @@ def _key(provider_id: str, context: ResolveContext) -> str | None:
         return None
 
 
+def added_models(settings: dict | None, provider_id: str) -> list[str]:
+    """The models the user added on the "Direct models" tab for one provider."""
+    block = ((settings or {}).get("direct") or {}).get(provider_id) or {}
+    return [m for m in block.get("models") or [] if isinstance(m, str)]
+
+
+def list_price(spec, name: str) -> dict | None:
+    """{"price_in", "price_out"} in USD per 1,000,000 tokens, or None.
+
+    The provider reports no prices, so this is the list price OpenRouter's public
+    catalog shows for the model of exactly the same name. No guessing: a model
+    without an exact match has no price.
+    """
+    prefix = getattr(getattr(spec, "models", None), "price_prefix", "") or ""
+    if not prefix:
+        return None
+    known = openrouter.catalog.find(prefix + name)
+    if not known or known.get("price_in") is None or known.get("price_out") is None:
+        return None
+    return {"price_in": float(known["price_in"]), "price_out": float(known["price_out"])}
+
+
 def no_key_reason(label: str) -> str:
     return f"Add a key for {label} first (Keys tab)."
 
@@ -110,7 +134,8 @@ class DirectEngine:
     capabilities = EngineCapabilities(vision=True, structured_output=True, thinking_levels=THINKING_LEVELS)
 
     def __init__(self, ref: ModelRef, *, service: str, api_key: str, base_url: str, settings: dict | None,
-                 client=None, sleep=None, limiter: openrouter.RequestLimiter | None = None):
+                 client=None, sleep=None, limiter: openrouter.RequestLimiter | None = None,
+                 price: dict | None = None):
         self.model_id = ref.model_id
         self.name = ref.name
         self.label = ref.name
@@ -122,6 +147,7 @@ class DirectEngine:
         self._sleep = sleep
         self._limiter = limiter or _limiter_for(ref.provider or "")
         self._memo_key = (base_url, ref.name)
+        self._price = price or {}
 
     # -- what this model accepted -------------------------------------------
 
@@ -185,6 +211,18 @@ class DirectEngine:
         friendly.upstream_status = status
         return friendly
 
+    def _priced(self, result):
+        """Estimated cost from the list price, when one is known (reasoning is billed as output)."""
+        rate_in = float(self._price.get("price_in") or 0.0)
+        rate_out = float(self._price.get("price_out") or 0.0)
+        thinking = min(int(result.thinking_tokens or 0), int(result.tokens_out or 0))
+        result.cost_in = result.tokens_in * rate_in / 1_000_000
+        result.cost_out = (result.tokens_out - thinking) * rate_out / 1_000_000
+        result.thinking_cost = thinking * rate_out / 1_000_000
+        if hasattr(result, "rates_in"):
+            result.rates_in, result.rates_out = rate_in, rate_out
+        return result
+
     # -- the two calls --------------------------------------------------------
 
     def _run(self, step: str, request, want_schema: bool):
@@ -233,7 +271,7 @@ class DirectEngine:
                     facts["schema"] = use_schema
                 self._remember(**facts)
                 result.thinking_budget_requested = effort or ("off" if not level else "")
-                return result
+                return self._priced(result)
         raise self._friendly(last) from None
 
     def ocr(self, request: OCRRequest):
@@ -250,4 +288,4 @@ def create(ref: ModelRef, context: ResolveContext) -> DirectEngine:
     if not api_key or spec is None:
         raise ModelNotAvailable(ref.model_id, no_key_reason(label))
     return DirectEngine(ref, service=label, api_key=api_key, base_url=spec.base_url,
-                        settings=getattr(context, "settings", None))
+                        settings=getattr(context, "settings", None), price=list_price(spec, ref.name))

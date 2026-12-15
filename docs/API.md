@@ -1374,6 +1374,32 @@ Code: `vvl/engines/direct.py` (registered for provider kind `openai_compat`), te
   Reasoning off tries `none`, `minimal`, `low`, then no field.
 - The per-step choices of `/v1/generation` (reasoning, strength, output length, image
   detail) apply; a `thinking_level` on the request overrides them.
-- Cost: OpenAI reports no prices, so cost fields are 0 and token counts are filled.
+- Cost: OpenAI reports no prices. See the list-price note below; without one, cost fields are 0.
 - At most 4 requests run at a time.
-- Not built yet: the Models-tab list, a concurrency setting, Gemini and Anthropic engines.
+- Not built yet: a concurrency setting, Gemini and Anthropic engines.
+
+### The "Direct" tab of the Models tab
+
+`ui/js/tabs/direct_models.js`: one card per provider with the provider's own model list,
+newest first, and an Add button per model. The pickers on the VVL tab offer only the
+models the user added (setting `direct: {<provider id>: {models: [...]}}`).
+
+An entry of `/v1/models` `api.providers` for such a provider has:
+
+- `models`: the models the user added (these become picker entries).
+- `available`: the provider's whole list, each `{id, model_id, label, added, retires,
+  hidden, in_pickers, price_in, price_out, cost_1k}`. `added` and `retires` are dates from
+  the list (`models.added_key`, `models.retires_key` in `providers.yaml`). `hidden` marks
+  names matching `models.hide`. `available` is `null` for a provider with no engine yet.
+- Prices: the provider reports none. With `models.price_prefix` set, `price_in` /
+  `price_out` (USD per 1,000,000 tokens) are the list price OpenRouter's public catalog
+  shows for the model of exactly the same name (`openai/` + name), and `cost_1k` is the
+  same estimate the OpenRouter gallery shows. No exact match: all three are `null`. The
+  same price fills the cost fields of results.
+
+`PUT /v1/providers/<provider_id>/models` with `{"add": [...], "remove": [...]}` changes the
+added models and answers with the provider's entry. A name the provider does not list is
+HTTP 400. A removed model is also taken out of the current OCR and parsing choice.
+
+`/v1/generation` offers reasoning, strength, output length and image detail for these
+models; a setting the model refuses is left out of the request.

@@ -91,6 +91,13 @@ class ModelsSpec(_Model):
     # Regular expression; model ids it matches are left out of the pickers
     # (speech, image, and embedding models, and dated copies of a model).
     hide: str = ""
+    # Keys, next to the id in each list item, that hold the date a model was added
+    # (a Unix time or a date) and the date it will be retired.
+    added_key: str | None = None
+    retires_key: str | None = None
+    # List prices are looked up in OpenRouter's public catalog under this prefix,
+    # by exact name only ("openai/" + "gpt-5.4" -> "openai/gpt-5.4"). Empty: no prices.
+    price_prefix: str = ""
 
     @model_validator(mode="after")
     def _complete(self):

@@ -43,7 +43,7 @@ THEMES = ("light", "dark", "system")
 SETUP_USAGES = ("openrouter", "local", "both")
 MAX_OCR_ENGINES = 4
 
-ALLOWED_KEYS = ("models_dir", "output_dir", "output_types", "selection", "enrichment", "ui", "engine", "generation", "openrouter", "setup")
+ALLOWED_KEYS = ("models_dir", "output_dir", "output_types", "selection", "enrichment", "ui", "engine", "generation", "openrouter", "direct", "setup")
 NESTED_KEYS = {
     "output_types": ("xlsx", "label_collage", "input_image", "ocr_txt"),
     "selection": ("ocr", "parse"),
@@ -95,6 +95,8 @@ DEFAULTS: dict[str, Any] = {
         "context": {},
     },
     "openrouter": {"models": [], "concurrency": 32, "private_only": False},
+    # Models added from the "Direct models" tab, per provider id: {"openai": {"models": [...]}}.
+    "direct": {},
     # usage: how this computer runs models (openrouter | local | both); None until chosen.
     "setup": {"usage": None},
 }
@@ -210,6 +212,10 @@ def _sanitize_loaded(settings: dict) -> dict:
         except SettingsError:
             orouter[key] = copy.deepcopy(DEFAULTS["openrouter"][key])
     clean["openrouter"] = orouter
+    try:
+        clean["direct"] = _validate_direct(clean.get("direct") or {})
+    except SettingsError:
+        clean["direct"] = {}
     block = clean.get("setup") if isinstance(clean.get("setup"), dict) else {}
     try:
         usage = _validate_setup_usage(block.get("usage"))
@@ -224,6 +230,36 @@ def _validate_setup_usage(value: Any):
         return value
     raise SettingsError(f"setup.usage must be null or one of: {', '.join(SETUP_USAGES)}.",
                         {"field": "setup.usage", "allowed": list(SETUP_USAGES)})
+
+
+_DIRECT_PROVIDER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_DIRECT_MODEL = re.compile(r"^[A-Za-z0-9~][A-Za-z0-9._:/@+~-]{0,199}$")
+DIRECT_MAX_MODELS = 200
+
+
+def _validate_direct(value: Any) -> dict:
+    """{provider id: {"models": [model names]}}."""
+    if not isinstance(value, dict):
+        raise SettingsError("direct must be an object.", {"field": "direct"})
+    out = {}
+    for provider_id, block in value.items():
+        if not isinstance(provider_id, str) or not _DIRECT_PROVIDER.match(provider_id):
+            raise SettingsError("direct has a provider id that is not valid.", {"field": "direct"})
+        if not isinstance(block, dict) or set(block) - {"models"}:
+            raise SettingsError(f"direct.{provider_id} must be an object with a models list.", {"field": f"direct.{provider_id}"})
+        models = block.get("models", [])
+        if not isinstance(models, list) or len(models) > DIRECT_MAX_MODELS:
+            raise SettingsError(f"direct.{provider_id}.models must be a list of at most {DIRECT_MAX_MODELS} model names.",
+                                {"field": f"direct.{provider_id}.models"})
+        names = []
+        for name in models:
+            if not isinstance(name, str) or not _DIRECT_MODEL.match(name):
+                raise SettingsError(f"direct.{provider_id}.models has a name that is not valid.",
+                                    {"field": f"direct.{provider_id}.models"})
+            if name not in names:
+                names.append(name)
+        out[provider_id] = {"models": names}
+    return out
 
 
 def _validate_openrouter_value(key: str, value: Any):
@@ -495,6 +531,8 @@ def validate_update(update: Any, validate_ids: Callable[[list[str], str], None] 
         if "context" in gen:
             out["context"] = _validate_context_map(gen["context"])
         changes["generation"] = out
+    if "direct" in update:
+        changes["direct"] = _validate_direct(update["direct"])
     if "openrouter" in update:
         block = update["openrouter"]
         if not isinstance(block, dict):

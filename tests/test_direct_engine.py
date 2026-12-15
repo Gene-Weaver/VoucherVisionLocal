@@ -116,3 +116,21 @@ def test_hidden_model_names():
     for name in ("gpt-image-2", "gpt-4o-mini-tts", "whisper-1", "text-embedding-3-large", "gpt-5.5-2026-04-23",
                  "tts-1-1106", "gpt-realtime-2", "omni-moderation-latest", "gpt-live-1.1", "gpt-5-search-api"):
         assert hide.search(name), name
+
+
+def test_dates_from_the_list_and_cost_from_a_list_price(image):
+    from types import SimpleNamespace
+
+    from vvl import providers
+
+    spec = SimpleNamespace(id_path="data[].id", strip_prefix="", added_key="created", retires_key="shutdown_date")
+    payload = {"data": [{"id": "a", "created": 1765000000, "shutdown_date": "2027-04-01"}, {"id": "b", "created": 0}]}
+    assert providers.extract_details(payload, spec) == {
+        "a": {"added": "2025-12-06", "retires": "2027-04-01"}, "b": {"added": None, "retires": None}}
+
+    engine, _seen = make(lambda body: reply("text", prompt_tokens=1_000_000, completion_tokens=500_000,
+                                           completion_tokens_details={"reasoning_tokens": 100_000}))
+    engine._price = {"price_in": 2.0, "price_out": 8.0}
+    result = engine.ocr(OCRRequest(image_path=image, prompt_text="read", prompt_key="k", thinking_level=""))
+    assert (result.cost_in, result.cost_out, result.thinking_cost) == (2.0, 3.2, 0.8)
+    assert (result.rates_in, result.rates_out) == (2.0, 8.0)

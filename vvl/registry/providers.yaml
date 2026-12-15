@@ -30,6 +30,10 @@
 #                   url, auth, extra_headers  (same meaning as in `test`)
 #                   id_path     where model ids live in the JSON response
 #                   strip_prefix  text removed from the front of each id
+#                   added_key, retires_key  keys of each list item holding the date a
+#                               model was added and the date it will be retired
+#                   price_prefix  look up list prices in OpenRouter's public catalog
+#                               under this prefix, by exact name only
 #                   hide        regular expression; ids it matches are not offered
 #                               (kinds of model that cannot read a label, dated copies)
 #   enabled       false hides the provider until it is wired up
@@ -123,6 +127,9 @@ providers:
       url: "{base_url}/models"
       auth: bearer
       id_path: "data[].id"
+      added_key: created
+      retires_key: shutdown_date
+      price_prefix: "openai/"
       hide: 'image|audio|tts|transcribe|realtime|whisper|embedding|moderation|live|search-api|-\d{4}-\d{2}-\d{2}$|-\d{4}$'
     enabled: true
 

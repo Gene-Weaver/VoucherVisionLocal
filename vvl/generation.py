@@ -506,12 +506,47 @@ def _describe_openrouter_step(model_id: str, step: str, settings: dict, model: d
     return {"controls": controls, "values": values, "sent": sent}
 
 
+def _describe_direct_step(step: str, settings: dict) -> dict:
+    """A model run with the user's own provider key (vvl/engines/direct.py).
+
+    The provider does not say what a model can do, so every control is offered;
+    a setting the model refuses is left out of the request automatically.
+    """
+    chosen = choices(settings)[step]
+    reasoning = "on" if chosen.get("reasoning") == "on" else "off"
+    strength = _openrouter_strength(chosen)
+    controls: dict = {
+        "reasoning": {
+            "options": ["off", "on"], "model_default": "on", "can_turn_off": True,
+            "literal": {"off": {"request": {"reasoning_effort": "none"}},
+                        "on": {"request": {"reasoning_effort": "{strength}"}}},
+            "note": "Left out of the request when the model has no reasoning setting.",
+        },
+        "strength": {"options": list(OPENROUTER_STRENGTH_LEVELS), "default": "low"},
+        "output_length": {"options": ["standard", "long"],
+                          "max_tokens": {length: openrouter_max_tokens(step, length, reasoning)
+                                         for length in ("standard", "long")}},
+    }
+    sent: dict = {"max_completion_tokens": openrouter_max_tokens(step, chosen.get("output_length", "standard"), reasoning),
+                  "reasoning_effort": strength if reasoning == "on" else "none"}
+    if step == "ocr":
+        controls["image_detail"] = {"options": ["standard", "high"], "needs_engine_restart": False}
+        if chosen.get("image_detail") == "high":
+            sent["image_detail"] = "high"
+    values = dict(chosen)
+    if reasoning == "on":
+        values["strength"] = strength
+    return {"controls": controls, "values": values, "sent": sent}
+
+
 def describe_step(model_id: str, step: str, settings: dict, registry=None) -> dict:
     """The controls one model offers for one step, and what the current choice sends."""
     from vvl import openrouter
 
     if openrouter.is_openrouter_id(model_id):
         return _describe_openrouter_step(model_id, step, settings)
+    if isinstance(model_id, str) and model_id.startswith("api:"):
+        return _describe_direct_step(step, settings)
     data = load()
     entry = entry_for(model_id, data, registry)
     chosen = choices(settings)[step]

@@ -25,6 +25,8 @@ def _label(registry, model_id: str) -> str:
         slug = openrouter.slug_of(model_id)
         model = openrouter.catalog.find(slug)
         return (model or {}).get("name") or (model or {}).get("full_name") or slug
+    if model_id.startswith("api:") and model_id.count(":") >= 2:
+        return model_id.split(":", 2)[2]
     return model_id
 
 
@@ -50,7 +52,7 @@ def _context_entry(registry, rt, current: dict, model_id: str) -> dict:
 
 
 def _supported_model(model_id) -> bool:
-    return isinstance(model_id, str) and (model_id.startswith("local:") or openrouter.is_openrouter_id(model_id))
+    return isinstance(model_id, str) and model_id.startswith(("local:", "api:"))
 
 
 def payload() -> dict:

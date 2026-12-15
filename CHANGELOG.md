@@ -2,6 +2,11 @@
 
 Major changes for each VoucherVisionLocal release.
 
+## [0.3.1024] - 2026-12-14
+
+- **Direct models tab**: The Models tab has a third tab, **Direct**, for models you run with your own provider key. It lists the models OpenAI offers your key, newest first, with an estimated cost per 1,000 images and a retirement date where one is announced. Add the ones you want and they appear in the OCR and parsing pickers. Google Gemini and Anthropic Claude are shown as coming soon.
+- **Settings for OpenAI models**: The reasoning, output length and image detail chips now work for OpenAI models.
+
 ## [0.3.1023] - 2026-12-14
 
 - **OpenAI with your own key**: Models from OpenAI can now run with an OpenAI key saved on the Keys tab. The list of models comes from OpenAI itself, so new models appear without an app update.

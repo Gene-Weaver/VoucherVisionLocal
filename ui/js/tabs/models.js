@@ -1,5 +1,6 @@
-// Models tab: two half-width tabs. "Local models" (images stay here) and
-// "OpenRouter models" (images are sent to the provider), kept visually apart.
+// Models tab: three tabs. "Local" (images stay here), and two where images are
+// sent to a provider: "OpenRouter" (one key, many companies) and "Direct" (your
+// own key with OpenAI and others).
 
 import { api, inlineError, plainError, toast, toastError } from '../api.js';
 import {
@@ -8,6 +9,7 @@ import {
 import { emit, on, gotoTab } from '../state.js';
 import { activeJob, getJob, isActive, jobError, jobFor, progressView, refreshJobs, trackJob } from '../jobs.js';
 import { mountOpenRouterGallery } from './openrouter_gallery.js';
+import { mountDirectModels } from './direct_models.js';
 import { mountModelsFolder } from '../models_folder.js';
 
 const FIT_KIND = { fits_gpu: 'good', fits_split: 'info', cpu_only: 'warn', too_large: 'bad', unknown: 'neutral' };
@@ -16,8 +18,10 @@ const DOWNLOAD_KIND = 'model_download';
 
 const SUBTABS = [
     { id: 'local', icon: 'shield', title: 'Local', subtitle: 'Runs on this computer' },
-    { id: 'remote', icon: 'cloud', title: 'OpenRouter', subtitle: 'Cloud models · uses your API key' },
+    { id: 'remote', icon: 'cloud', title: 'OpenRouter', subtitle: 'One key, many companies' },
+    { id: 'direct', icon: 'cloud', title: 'Direct', subtitle: 'Your own OpenAI key' },
 ];
+const TONE = { local: 'local', remote: 'remote', direct: 'remote' };   // green: stays here; amber: images are sent
 
 function plannedCard(family) {
     return el('div', { class: 'card family-card is-planned' },
@@ -48,6 +52,8 @@ function buildView(build) {
 export async function mount(panel) {
     const localBody = el('div');
     const remoteBody = el('div');
+    const directBody = el('div');
+    const direct = mountDirectModels(directBody);
     let gallery = null;          // the OpenRouter gallery, made when the provider is listed
     let activeTab = 'local';
 
@@ -324,12 +330,13 @@ export async function mount(panel) {
         el('h3', { class: 'mf-section-title' }, 'Storage'), folderHost);
     mountModelsFolder(folderHost);
     const bodies = { local: el('div', { class: 'privacy-body', role: 'tabpanel', id: 'models-panel-local' }, folderSection, localBody),
-        remote: el('div', { class: 'privacy-body', role: 'tabpanel', id: 'models-panel-remote', hidden: true }, remoteBody) };
+        remote: el('div', { class: 'privacy-body', role: 'tabpanel', id: 'models-panel-remote', hidden: true }, remoteBody),
+        direct: el('div', { class: 'privacy-body', role: 'tabpanel', id: 'models-panel-direct', hidden: true }, directBody) };
     const tabButtons = {};
     const section = el('section', { class: 'privacy-section is-local' });
     function showTab(id, { focus = false } = {}) {
         activeTab = id;
-        section.className = `privacy-section is-${id}`;
+        section.className = `privacy-section is-${TONE[id]}`;
         for (const tab of SUBTABS) {
             const on = tab.id === id;
             tabButtons[tab.id].setAttribute('aria-selected', String(on));
@@ -338,21 +345,23 @@ export async function mount(panel) {
         }
         if (focus) tabButtons[id].focus();
         if (id === 'remote' && gallery) gallery.load({ quiet: gallery.loaded() });
+        if (id === 'direct') direct.load({ quiet: direct.loaded() });
     }
     for (const tab of SUBTABS) {
         tabButtons[tab.id] = el('button', {
-            type: 'button', role: 'tab', class: `privacy-tab is-${tab.id}`, id: `models-tab-${tab.id}`, 'aria-controls': `models-panel-${tab.id}`,
+            type: 'button', role: 'tab', class: `privacy-tab is-${TONE[tab.id]}`, id: `models-tab-${tab.id}`, 'aria-controls': `models-panel-${tab.id}`,
             onclick: () => showTab(tab.id),
             onkeydown: (e) => {
                 if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
                 e.preventDefault();
-                showTab(tab.id === 'local' ? 'remote' : 'local', { focus: true });
+                const at = SUBTABS.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : -1);
+                showTab(SUBTABS[(at + SUBTABS.length) % SUBTABS.length].id, { focus: true });
             },
         }, icon(tab.icon, { size: 34 }), el('span', { class: 'privacy-tab-text' }, el('span', { class: 'privacy-tab-title' }, tab.title), el('span', { class: 'privacy-tab-sub' }, tab.subtitle)));
         bodies[tab.id].setAttribute('aria-labelledby', `models-tab-${tab.id}`);
     }
     replace(section, el('div', { class: 'privacy-tabs', role: 'tablist', 'aria-label': 'Where models run' }, SUBTABS.map((t) => tabButtons[t.id])),
-        bodies.local, bodies.remote);
+        bodies.local, bodies.remote, bodies.direct);
     replace(panel, section);
     showTab('local');
 
@@ -370,8 +379,9 @@ export async function mount(panel) {
             } else if (Date.now() - loadedAt > 2000) {
                 load({ quiet: true });
             }
-            // A link to a provider (e.g. from the Keys tab) opens the OpenRouter tab.
-            if (target) showTab(target === 'local' ? 'local' : 'remote');
+            // A link to a provider (e.g. from the Keys tab) opens that provider's tab.
+            if (target) showTab(target === 'local' ? 'local' : (target === 'direct' || target === 'openai' ? 'direct' : 'remote'));
+            else if (activeTab === 'direct') direct.load({ quiet: true });
         },
     };
 }

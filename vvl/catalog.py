@@ -245,6 +245,28 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
         reason = API_UNAVAILABLE_REASON
     else:
         reason = None if configured else direct_engines.no_key_reason(spec.label)
+    entry_models = [{"id": m, "model_id": f"api:{spec.id}:{m}", "label": m} for m in model_ids]
+    available = None
+    if has_engine:
+        # The pickers offer what the user added; `available` is the provider's whole list.
+        added = direct_engines.added_models(settings, spec.id)
+        details = (cache or {}).get("details") or {}
+        listed = list((cache or {}).get("models") or []) if models_state == "loaded" else []
+        available = []
+        for name in listed:
+            price = direct_engines.list_price(spec, name)
+            info = details.get(name) or {}
+            available.append({
+                "id": name, "model_id": f"api:{spec.id}:{name}", "label": name,
+                "added": info.get("added"), "retires": info.get("retires"),
+                "hidden": bool(hide is not None and hide.search(name)),
+                "in_pickers": name in added,
+                "price_in": price["price_in"] if price else None,
+                "price_out": price["price_out"] if price else None,
+                "cost_1k": {role: openrouter.estimate_per_thousand(price["price_in"], price["price_out"], role)
+                            for role in ("ocr", "parse")} if price else None,
+            })
+        entry_models = [{"id": m, "model_id": f"api:{spec.id}:{m}", "label": m} for m in added]
     return {
         "id": spec.id,
         "label": spec.label,
@@ -252,9 +274,11 @@ def api_provider_entry(spec, store: SecretStore, state: ProviderState, settings:
         "brand_color": spec.brand_color,
         "sends_images": spec.sends_images,
         "configured": configured,
+        "key_url": spec.key_url,
         "models_state": models_state,
         "models_error": models_error,
-        "models": [{"id": m, "model_id": f"api:{spec.id}:{m}", "label": m} for m in model_ids],
+        "models": entry_models,
+        "available": available,
         "runnable": has_engine and configured,
         "unavailable_reason": reason,
     }

@@ -5,14 +5,17 @@
     DELETE /v1/keys/<provider_id>
     POST   /v1/keys/<provider_id>/test
     POST   /v1/providers/<provider_id>/models/refresh
+    PUT    /v1/providers/<provider_id>/models      {"add": [...], "remove": [...]}
 """
 
 from __future__ import annotations
 
 from flask import Blueprint, jsonify
 
+from vvl import openrouter, settings
 from vvl import providers as provider_service
-from vvl.api.common import find_provider, json_body, provider_state, providers_registry, secret_store
+from vvl.api.common import find_provider, json_body, provider_state, providers_registry, secret_store, settings_file
+from vvl.engines import direct as direct_engines
 from vvl.catalog import api_provider_entry
 from vvl.errors import ApiError
 
@@ -73,4 +76,56 @@ def refresh_models(provider_id):
     store = secret_store()
     state = provider_state()
     provider_service.refresh_models(spec, store, state)
-    return jsonify(api_provider_entry(spec, store, state))
+    if spec.models.price_prefix:
+        # List prices come from OpenRouter's public catalog (no key needed).
+        router = find_provider(openrouter.PROVIDER_ID)
+        openrouter.catalog.snapshot(router.base_url)
+    return jsonify(api_provider_entry(spec, store, state, settings.load(settings_file())))
+
+
+@bp.put("/v1/providers/<provider_id>/models")
+def put_models(provider_id):
+    """{"add": [...], "remove": [...]}: which of this provider's models the pickers offer."""
+    spec = find_provider(provider_id)
+    if spec.role != "model_provider" or spec.kind != direct_engines.KIND:
+        raise ApiError("INVALID_INPUT", f"Models of {spec.label} cannot be added here.", status=400)
+    body = json_body()
+    unknown = sorted(set(body) - {"add", "remove"})
+    if unknown:
+        raise ApiError("INVALID_INPUT", "Unknown fields.", status=400, details={"unknown_keys": unknown})
+    names = {}
+    for key in ("add", "remove"):
+        value = body.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ApiError("INVALID_INPUT", f"{key} must be a list of model names.", status=400)
+        names[key] = value
+    path = settings_file()
+    current = settings.load(path)
+    state = provider_state()
+    cache = provider_service.cached_models(spec, state)
+    listed = cache.get("models") if cache else None
+    if listed is not None:
+        missing = [m for m in names["add"] if m not in listed]
+        if missing:
+            raise ApiError("INVALID_INPUT", f"'{missing[0]}' is not in the model list of {spec.label}.", status=400,
+                           details={"unknown_models": missing[:20]})
+    before = direct_engines.added_models(current, spec.id)
+    wanted = [m for m in before if m not in set(names["remove"])]
+    wanted += [m for m in names["add"] if m not in wanted]
+    direct = dict(current.get("direct") or {})
+    direct[spec.id] = {"models": wanted}
+    try:
+        changes = settings.validate_update({"direct": direct})
+    except settings.SettingsError as exc:
+        raise ApiError("INVALID_INPUT", str(exc), status=400, details=exc.details) from None
+    # A removed model cannot stay chosen for OCR or parsing.
+    prefix = f"api:{spec.id}:"
+    kept = set(wanted)
+    gone = lambda model_id: isinstance(model_id, str) and model_id.startswith(prefix) and model_id[len(prefix):] not in kept  # noqa: E731
+    sel = current["selection"]
+    ocr = [m for m in sel["ocr"] if not gone(m)] or [settings.DEMO_MODEL_ID]
+    parse = settings.DEMO_MODEL_ID if gone(sel["parse"]) else sel["parse"]
+    if ocr != sel["ocr"] or parse != sel["parse"]:
+        changes["selection"] = {"ocr": ocr, "parse": parse}
+    saved = settings.save(changes, path)
+    return jsonify(api_provider_entry(spec, secret_store(), state, saved))

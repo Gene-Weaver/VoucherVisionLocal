@@ -149,15 +149,41 @@ def test_models_refresh(fake_app, fake_server, auth):
     response = client.post("/v1/providers/fakeai/models/refresh", headers=auth)
     entry = response.get_json()
     assert entry["models_state"] == "loaded"
-    assert [m["model_id"] for m in entry["models"]] == ["api:fakeai:alpha", "api:fakeai:beta"]
+    # The provider's whole list is `available`; the pickers offer only what the user added.
+    assert [m["model_id"] for m in entry["available"]] == ["api:fakeai:alpha", "api:fakeai:beta"]
+    assert entry["available"][0] == {
+        "id": "alpha", "model_id": "api:fakeai:alpha", "label": "alpha", "added": None, "retires": None,
+        "hidden": False, "in_pickers": False, "price_in": None, "price_out": None, "cost_1k": None}
+    assert entry["models"] == []
     assert entry["runnable"] is True   # an OpenAI-compatible provider with a saved key
     assert FAKE_KEY not in response.get_data(as_text=True)
 
     catalog = client.get("/v1/models", headers=auth).get_json()
     api = {p["id"]: p for p in catalog["api"]["providers"]}
     assert api["fakeai"]["models_state"] == "loaded"
+    assert [s["model_id"] for s in catalog["selectable"]["ocr"] if s["group"] == "API"] == []
+
+    # Adding a model puts it in the pickers; a name the provider does not list is refused.
+    put = lambda body: client.put("/v1/providers/fakeai/models", headers=auth, json=body)  # noqa: E731
+    assert put({"add": ["gamma"]}).status_code == 400
+    assert put({"models": ["beta"]}).status_code == 400
+    entry = put({"add": ["beta", "alpha"]}).get_json()
+    assert [m["id"] for m in entry["models"]] == ["beta", "alpha"]
+    assert [m["in_pickers"] for m in entry["available"]] == [True, True]
+    catalog = client.get("/v1/models", headers=auth).get_json()
     assert [s["model_id"] for s in catalog["selectable"]["ocr"] if s["group"] == "API"] == [
-        "api:fakeai:alpha", "api:fakeai:beta"]
+        "api:fakeai:beta", "api:fakeai:alpha"]
+    # The per-step chips (reasoning, output length, image detail) are offered for these models.
+    assert client.put("/v1/selection", headers=auth, json={"ocr": ["api:fakeai:beta"]}).status_code == 200
+    gen = client.get("/v1/generation", headers=auth).get_json()
+    assert gen["ocr"]["models"][0]["label"] == "beta"
+    assert gen["ocr"]["applicable"] == {"reasoning": True, "strength": True, "output_length": True, "image_detail": True}
+    assert gen["ocr"]["models"][0]["sent"]["reasoning_effort"] == "low"
+    # Removing a model also takes it out of the current choice.
+    assert client.put("/v1/selection", headers=auth, json={"ocr": ["api:fakeai:alpha"]}).status_code == 200
+    entry = put({"remove": ["alpha"]}).get_json()
+    assert [m["id"] for m in entry["models"]] == ["beta"]
+    assert client.get("/v1/settings", headers=auth).get_json()["selection"]["ocr"] == ["demo:mock"]
 
     # Selecting a listed model works; an unlisted one is rejected.
     assert client.put("/v1/selection", headers=auth, json={"parse": "api:fakeai:beta"}).status_code == 200
@@ -167,7 +193,8 @@ def test_models_refresh(fake_app, fake_server, auth):
     entry = client.post("/v1/providers/fakeai/models/refresh", headers=auth).get_json()
     assert entry["models_state"] == "error"
     assert entry["models_error"]
-    assert entry["models"] == []
+    assert entry["available"] == []
+    assert [m["id"] for m in entry["models"]] == ["beta"]   # what the user added stays in the pickers
 
 
 def test_refresh_rejected_for_non_model_provider(client, auth):

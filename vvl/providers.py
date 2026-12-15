@@ -157,6 +157,47 @@ def extract_ids(payload, id_path: str, strip_prefix: str = "") -> list[str]:
     return ids[:MAX_MODELS]
 
 
+def _as_date(value) -> str | None:
+    """YYYY-MM-DD from a Unix time or a date string."""
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).strftime("%Y-%m-%d") if value > 0 else None
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value)[:10]
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        return None
+    return text
+
+
+def extract_details(payload, models_spec) -> dict[str, dict]:
+    """{model id: {"added": date | None, "retires": date | None}} from a list response."""
+    path = models_spec.id_path or ""
+    list_part, _, id_key = path.rpartition("[].")
+    if not list_part or "[]" in list_part or "." in id_key:
+        return {}
+    node = payload
+    for key in list_part.split("."):
+        node = node.get(key) if isinstance(node, dict) else None
+    out: dict[str, dict] = {}
+    prefix = models_spec.strip_prefix
+    for item in node if isinstance(node, list) else []:
+        ident = item.get(id_key) if isinstance(item, dict) else None
+        if not isinstance(ident, str) or not ident:
+            continue
+        if prefix and ident.startswith(prefix):
+            ident = ident[len(prefix):]
+        out[ident] = {
+            "added": _as_date(item.get(models_spec.added_key)) if models_spec.added_key else None,
+            "retires": _as_date(item.get(models_spec.retires_key)) if models_spec.retires_key else None,
+        }
+    return out
+
+
 def refresh_models(spec: ProviderSpec, store: SecretStore, state: ProviderState,
                    timeout: float = MODELS_TIMEOUT_SECONDS) -> None:
     """Fetch and cache the provider's model list. Failures are cached as an error."""
@@ -169,6 +210,7 @@ def refresh_models(spec: ProviderSpec, store: SecretStore, state: ProviderState,
         return
     error = None
     ids: list[str] | None = None
+    details: dict[str, dict] = {}
     try:
         list_spec = RequestSpec(
             method="GET", url=spec.models.url, auth=spec.models.auth,
@@ -177,7 +219,9 @@ def refresh_models(spec: ProviderSpec, store: SecretStore, state: ProviderState,
         response = _send(list_spec, spec.base_url, secret, timeout)
         if response.status_code == 200:
             try:
-                ids = extract_ids(response.json(), spec.models.id_path, spec.models.strip_prefix)
+                payload = response.json()
+                ids = extract_ids(payload, spec.models.id_path, spec.models.strip_prefix)
+                details = extract_details(payload, spec.models)
             except ValueError:
                 error = "The service answered with something that is not a model list."
         elif response.status_code in (401, 403) or _looks_like_bad_key(response):
@@ -192,7 +236,8 @@ def refresh_models(spec: ProviderSpec, store: SecretStore, state: ProviderState,
         logger.info("Model list for %s: request failed (%s).", spec.id, type(exc).__name__)
         error = "The model list could not be fetched."
     with state.lock:
-        state.models[spec.id] = {"models": ids if error is None else None, "error": error}
+        state.models[spec.id] = {"models": ids if error is None else None, "error": error,
+                                 "details": details if error is None else {}}
     logger.info("Model list for %s: %s", spec.id, f"{len(ids)} models" if error is None else "error")
 
 
